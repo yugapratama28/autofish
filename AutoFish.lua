@@ -1,15 +1,25 @@
 --[[
-    AUTO FISH v1  (dibuat dari kode minigame mancing yang kamu kirim)
+    AUTO FISH v2  (dibuat dari kode minigame mancing yang kamu kirim)
+
+    YANG BERUBAH DI v2 (hanya bagian LEMPAR):
+      - Lempar Perfect sekarang MEMBACA bar power asli milik game, lalu melepas
+        klik di dekat puncaknya. Di v1 script cuma menebak pakai stopwatch, jadi
+        gampang meleset kalau FPS turun.
+      - Lempar ulang menahan klik sampai game siap, supaya klik tidak terlepas
+        terlalu cepat (itu membuat lemparan lemah).
+      - Baris Status menampilkan power saat dilepas, jadi kelihatan kalau meleset.
 
     CARA PAKAI:
       1. Masuk ke game, equip pancing.
       2. Copy SEMUA isi file ini -> paste di Solara -> klik Execute.
       3. Muncul jendela kecil "Auto Fish". Nyalakan toggle yang mau dites.
-      4. Klik air dengan pancing SEKALI (seperti biasa). Sisanya otomatis.
+      4. Lemparan pertama: klik air lalu TAHAN klik-nya. Script yang melepas
+         di puncak meter. Sisanya otomatis.
 
     CARA KERJA (singkat, dari kode game):
       - LEMPAR : saat kamu klik air, server memberi atribut "CastRequest".
-                 Script menahan klik +- 0.9 detik lalu melepas (puncak meter = Perfect).
+                 Meter power naik-turun (0 -> 1 -> 0). Script membaca nilainya
+                 dan melepas klik saat mendekati puncak (Perfect = power >= batas).
       - TARIK  : saat ikan menggigit (FishState = "fight"), script menahan/melepas
                  klik supaya bar putih mengikuti penanda ikan sampai 100%.
       - ULANG  : setelah ikan selesai, script mengklik lagi di posisi klik pertamamu.
@@ -41,10 +51,9 @@ end
 -- 1. Pengaturan & angka-angka dari kode game
 ------------------------------------------------------------
 local S = { autoCast = false, autoReel = false, autoRecast = false }
-local stats = { perfect = 0, caught = 0, lost = 0 }
+local stats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
 
-local METER_SPEED = 1.1   -- meter lempar naik 1.1 per detik (di game: * 1.1)
-local ACCEL = 3.4         -- percepatan bar putih (di game: 3.4)
+local ACCEL = 3.4         -- percepatan bar putih minigame tarik (di game: 3.4)
 local LATENCY = 0.05      -- perkiraan delay input (detik)
 
 -- batas "Perfect" dibaca dari BlockConfig game; kalau gagal pakai 0.85
@@ -70,8 +79,8 @@ end
 
 local function updateStats()
     if statsLabel then
-        statsLabel.Text = string.format("Perfect: %d  |  Dapat: %d  |  Lepas: %d",
-            stats.perfect, stats.caught, stats.lost)
+        statsLabel.Text = string.format("Perfect %d/%d | Dapat %d | Lepas %d",
+            stats.perfect, stats.casts, stats.caught, stats.lost)
     end
 end
 
@@ -90,7 +99,8 @@ pcall(function()
 end)
 
 local inputMode = nil
-local vDown = false
+local vDown = false       -- true = script sedang menahan klik virtual
+local heldPos = nil       -- posisi layar tempat klik virtual ditekan
 local lastInject = 0
 
 local function screenCenter()
@@ -129,8 +139,9 @@ local function sendMouse(down, pos)
     return false
 end
 
-local function mouseDown()
-    if sendMouse(true) then
+local function mouseDown(pos)
+    heldPos = pos or screenCenter()
+    if sendMouse(true, heldPos) then
         vDown = true
         return true
     end
@@ -138,14 +149,8 @@ local function mouseDown()
 end
 
 local function mouseUp()
-    sendMouse(false)
+    sendMouse(false, heldPos)
     vDown = false
-end
-
-local function clickAt(pos)
-    sendMouse(true, pos)
-    task.wait(0.07 + math.random() * 0.06)
-    sendMouse(false, pos)
 end
 
 ------------------------------------------------------------
@@ -164,63 +169,214 @@ track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
 end))
 
 ------------------------------------------------------------
--- 5. AUTO LEMPAR (Perfect cast)
+-- 5. AUTO LEMPAR (Perfect cast) - membaca bar power asli game
 ------------------------------------------------------------
-local busyCast = false
-local lastCastReq = 0
-local awaitingCastSince = nil
+local castJob = nil            -- tugas lempar yang sedang berjalan (nil = tidak ada)
+local castFill = nil           -- bar putih meter lempar milik game
+local avgDt = 1 / 60           -- rata-rata waktu per frame (untuk kompensasi lag)
+local lastPerfectTime = 0
 local failCount = 0
+local awaitingCastSince = nil
 
--- berapa detik klik ditahan: puncak meter = 1 / 1.1 = 0.909 detik
-local function holdSeconds()
-    local peak = 1 / METER_SPEED
-    local lowT = PERFECT / METER_SPEED
-    local highT = (2 - PERFECT) / METER_SPEED
-    local half = math.max(0, (highT - lowT) / 2)
-    return peak + (math.random() * 2 - 1) * half * 0.35
+-- Mencari bar putih di meter lempar game ("CastMeter" di PlayerGui).
+-- Ciri-cirinya: Frame dengan AnchorPoint (0, 1). Tinggi bar (Size.Y.Scale)
+-- = power saat ini, 0 sampai 1.
+local function findCastFill()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local bb = pg and pg:FindFirstChild("CastMeter")
+    if not bb then return nil end
+    for _, d in ipairs(bb:GetDescendants()) do
+        if d:IsA("Frame") and d.AnchorPoint.X == 0 and d.AnchorPoint.Y == 1 then
+            return d
+        end
+    end
+    return nil
 end
 
-local function doCast(tReq)
-    if busyCast then return end
-    busyCast = true
-    status("Lempar: menyiapkan meter...")
+local function endCastJob(msg)
+    castJob = nil
+    if msg then
+        status(msg)
+    end
+end
 
-    local releaseAt
-    local alreadyHolding = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-    if alreadyHolding then
-        -- kamu masih menahan klik: meter sudah jalan sejak CastRequest
-        releaseAt = tReq + holdSeconds()
+local function startCastJob()
+    if castJob then return end
+    local now = os.clock()
+    -- Kalau klik sedang ditahan (olehmu atau script), meter di game sudah jalan.
+    local holding = vDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+    castJob = {
+        start = now,
+        pressed = holding,
+        pressAt = now + 0.15 + math.random() * 0.2, -- jeda reaksi sebelum menekan
+        pressTime = holding and now or nil,
+        prev = 0,
+        lastP = 0,
+        sawPower = false,
+        sawCharge = false,
+        chargeStart = nil,
+        tries = 0,
+    }
+    if holding then
+        status("Lempar: meter jalan, menunggu puncak...")
     else
-        task.wait(0.15 + math.random() * 0.2) -- jeda reaksi
-        if not (alive and S.autoCast) then
-            busyCast = false
-            return
-        end
-        if not mouseDown() then
-            status("GAGAL: executor tidak bisa simulasi klik")
-            busyCast = false
-            return
-        end
-        releaseAt = os.clock() + holdSeconds()
+        status("Lempar: bersiap menekan klik...")
+    end
+end
+
+-- Dipakai untuk lempar ulang: tekan klik di air, TAHAN sampai game memberi
+-- CastRequest (lalu script melepasnya di puncak meter). Kalau 0.45 detik tidak
+-- ada respons, klik dilepas dan tugas lempar akan menekan lagi sendiri.
+local function doRecast(pos)
+    if not mouseDown(pos) then
+        status("GAGAL: executor tidak bisa simulasi klik")
+        return false
+    end
+    local t = os.clock()
+    while alive and not castJob and os.clock() - t < 0.45 do
+        task.wait()
+    end
+    if not castJob and vDown then
+        mouseUp()
+    end
+    return true
+end
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not alive then return end
+    avgDt = avgDt + (math.min(dt, 0.1) - avgDt) * 0.1
+
+    local job = castJob
+    if not job then return end
+    local now = os.clock()
+
+    if not S.autoCast then
+        if vDown then mouseUp() end
+        endCastJob("Auto Lempar dimatikan")
+        return
     end
 
-    local remain = releaseAt - os.clock()
-    if remain > 0 then
-        task.wait(remain)
+    if now - job.start > 12 then
+        if vDown then mouseUp() end
+        endCastJob("Lempar: waktu habis")
+        return
     end
+
+    -- A. Tekan klik kalau belum ada yang menahan
+    if not job.pressed then
+        if now < job.pressAt then return end
+        if not mouseDown() then
+            endCastJob("GAGAL: executor tidak bisa simulasi klik")
+            return
+        end
+        job.pressed = true
+        job.pressTime = now
+        status("Lempar: menahan klik, meter naik...")
+        return
+    end
+
+    -- B. Baca power asli dari meter game
+    if not (castFill and castFill.Parent) then
+        castFill = findCastFill()
+    end
+
+    local charging = LocalPlayer:GetAttribute("CastCharge")
+    if charging then
+        job.sawCharge = true
+        if not job.chargeStart then
+            job.chargeStart = now
+        end
+    end
+
+    local p, ready
+    if castFill then
+        p = castFill.Size.Y.Scale
+        if p > 0.001 then
+            job.sawPower = true
+        end
+        ready = job.sawPower
+    elseif job.chargeStart then
+        -- cadangan: GUI meter tidak ketemu, hitung sendiri dari waktu mulai
+        local x = ((now - job.chargeStart) * 1.1) % 2
+        if x <= 1 then
+            p = x
+        else
+            p = 2 - x
+        end
+        ready = true
+    else
+        p = 0
+        ready = false
+    end
+
+    -- Game sudah mengakhiri lemparan sendiri (mis. kamu melepas klik duluan)
+    if job.sawCharge and not charging then
+        if vDown then mouseUp() end
+        endCastJob(string.format("Lemparan diakhiri di luar script (power terakhir %.2f)", job.lastP))
+        return
+    end
+
+    -- Sudah menekan tapi meter tidak pernah jalan: klik tidak terbaca game
+    if (not job.sawPower) and (not job.sawCharge) and now - job.pressTime > 1.5 then
+        if vDown then mouseUp() end
+        job.tries = job.tries + 1
+        if job.tries >= 3 then
+            endCastJob("GAGAL: klik dari script tidak terbaca game (3x). Coba klik manual.")
+            return
+        end
+        -- ganti metode input lalu coba lagi
+        if inputMode == "EXEC" then
+            inputMode = nil
+        elseif mouse1press then
+            inputMode = "EXEC"
+        end
+        job.pressed = false
+        job.pressAt = now + 0.3
+        status("Klik tidak terbaca, ganti metode input lalu coba lagi...")
+        return
+    end
+
+    local rising = p > job.prev
+    job.prev = p
+    job.lastP = p
+    if not ready then return end
+
+    -- Kompensasi lag: nilai yang kita baca sudah telat sekitar 2 frame, dan
+    -- pelepasan klik butuh waktu sampai terbaca game. Meter naik 1.1 per detik.
+    local lead = 1.1 * (2 * avgDt + 0.02)
+    local shouldRelease
+    if rising then
+        shouldRelease = p >= math.max(PERFECT + 0.02, math.min(0.97, 1 - lead))
+    else
+        -- sedang turun tapi masih aman di zona Perfect
+        shouldRelease = p >= PERFECT + lead + 0.01
+    end
+    if not shouldRelease then return end
+
+    -- C. Lepas klik
     mouseUp()
-    status("Lempar: klik dilepas, menunggu ikan...")
-    task.wait(0.3)
-    busyCast = false
-end
+    castJob = nil
+    local releasedAt = now
+    status(string.format("Lempar: dilepas di power %.2f, menunggu hasil...", p))
+    task.delay(1.2, function()
+        if not alive then return end
+        if LocalPlayer:GetAttribute("FishState") == "fight" then return end
+        if lastPerfectTime >= releasedAt then
+            status(string.format("Lempar PERFECT (power %.2f). Menunggu ikan...", p))
+        else
+            status(string.format("Lempar TIDAK perfect (power %.2f). Menunggu ikan...", p))
+        end
+    end)
+end))
 
 track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
     local req = LocalPlayer:GetAttribute("CastRequest")
     if typeof(req) ~= "string" then return end
     local now = os.clock()
-    lastCastReq = now
     failCount = 0
     awaitingCastSince = nil
+    stats.casts = stats.casts + 1
+    updateStats()
 
     -- ingat posisi klik kamu (hanya kalau klik itu baru saja terjadi)
     if lastClickPos and now - lastClickTime < 2.5 then
@@ -228,11 +384,12 @@ track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
     end
 
     if S.autoCast then
-        task.spawn(doCast, now)
+        startCastJob()
     end
 end))
 
 track(LocalPlayer:GetAttributeChangedSignal("CastPerfect"):Connect(function()
+    lastPerfectTime = os.clock()
     stats.perfect = stats.perfect + 1
     updateStats()
 end))
@@ -428,12 +585,13 @@ task.spawn(function()
             elseif now >= pendingRecastAt
                 and LocalPlayer:GetAttribute("FishState") == nil
                 and not LocalPlayer:GetAttribute("CastCharge")
-                and not busyCast
+                and not castJob
+                and not vDown
                 and not awaitingCastSince then
                 pendingRecastAt = nil
                 awaitingCastSince = now
                 status("Lempar ulang: klik di posisi awal...")
-                clickAt(recastPos)
+                task.spawn(doRecast, recastPos)
             end
         end
     end
@@ -444,6 +602,7 @@ end)
 ------------------------------------------------------------
 local function cleanup()
     alive = false
+    castJob = nil
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
@@ -462,6 +621,7 @@ env.AutoFishCleanup = cleanup
 ------------------------------------------------------------
 local ON_COLOR = Color3.fromRGB(46, 160, 90)
 local OFF_COLOR = Color3.fromRGB(80, 84, 96)
+local FULL_HEIGHT = 270
 
 local function corner(obj, r)
     local c = Instance.new("UICorner")
@@ -493,7 +653,7 @@ local function buildUI()
     end
 
     local main = Instance.new("Frame")
-    main.Size = UDim2.fromOffset(270, 250)
+    main.Size = UDim2.fromOffset(270, FULL_HEIGHT)
     main.Position = UDim2.new(0, 20, 0.3, 0)
     main.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
     main.BorderSizePixel = 0
@@ -513,7 +673,7 @@ local function buildUI()
     titleText.Position = UDim2.fromOffset(12, 0)
     titleText.Size = UDim2.new(1, -80, 1, 0)
     titleText.Font = Enum.Font.GothamBold
-    titleText.Text = "Auto Fish v1"
+    titleText.Text = "Auto Fish v2"
     titleText.TextSize = 14
     titleText.TextColor3 = Color3.new(1, 1, 1)
     titleText.TextXAlignment = Enum.TextXAlignment.Left
@@ -544,7 +704,7 @@ local function buildUI()
     titleButton("-", -56, function()
         body.Visible = not body.Visible
         if body.Visible then
-            main.Size = UDim2.fromOffset(270, 250)
+            main.Size = UDim2.fromOffset(270, FULL_HEIGHT)
         else
             main.Size = UDim2.fromOffset(270, 30)
         end
@@ -615,16 +775,18 @@ local function buildUI()
     local hint = Instance.new("TextLabel")
     hint.BackgroundTransparency = 1
     hint.Position = UDim2.fromOffset(12, 204)
-    hint.Size = UDim2.new(1, -24, 0, 14)
+    hint.Size = UDim2.new(1, -24, 0, 30)
     hint.Font = Enum.Font.Gotham
     hint.TextSize = 11
     hint.TextColor3 = Color3.fromRGB(130, 134, 150)
+    hint.TextWrapped = true
     hint.TextXAlignment = Enum.TextXAlignment.Left
-    hint.Text = "Jangan taruh jendela ini di atas air yang kamu klik."
+    hint.TextYAlignment = Enum.TextYAlignment.Top
+    hint.Text = "Lemparan pertama: klik air lalu tahan, script yang melepas di puncak."
     hint.Parent = body
 
     updateStats()
-    status("Siap. Nyalakan toggle, lalu klik air sekali.")
+    status("Siap. Nyalakan toggle, lalu klik air dan tahan.")
 
     -- menggeser jendela lewat bar judul
     local dragging, dragStart, startPos = false, nil, nil
@@ -652,4 +814,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[AutoFish] siap dipakai. Batas perfect = " .. tostring(PERFECT))
+print("[AutoFish v2] siap dipakai. Batas perfect = " .. tostring(PERFECT))
