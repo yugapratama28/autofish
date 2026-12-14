@@ -1,8 +1,8 @@
 --[[
-    GROWTOPIA AUTO HUB v3.2
+    GROWTOPIA AUTO HUB v3.3
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
     - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land)
-    - Tab 3: Auto Surgery (Direct Remote SurgeryAction + AI 13 Tools + st.fixed/lab/ultra)
+    - Tab 3: Auto Surgery (Direct Remote + Anti-Spam Antiseptic/Fever + Anti-Slowdown)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -82,7 +82,7 @@ local Surg = {
     autoSolve = false,
     autoClose = true,
     autoWrench = false,
-    delay = 0.25,
+    delay = 0.65,
 }
 local surgStats = { success = 0, fail = 0, actions = 0 }
 
@@ -1216,7 +1216,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 6. ENGINE C: AUTO SURGERY (Direct SurgeryAction + st.fixed/lab/ultra)
+-- 6. ENGINE C: AUTO SURGERY v3.3 (Smart Priority + Anti-Slowdown)
 ------------------------------------------------------------
 local surgBackpack = {}
 local surgSessionOpen = false
@@ -1464,7 +1464,9 @@ local function chooseSurgeryToolFromState(st)
     local comaLimit = (BlockConfig and BlockConfig.Surgery and BlockConfig.Surgery.ComaTurns) or 18
     local sleep = st.sleep or 0
     local nearComa = sleep > (comaLimit - 4)
+    local safeToAnesth = sleep <= (comaLimit - 10) -- aman agar tidak melampaui ComaTurns - 4
     local isAsleep = sleep > 0
+    local needResleepForCut = (sleep <= 1) and safeToAnesth
 
     local blood = st.blood or 100
     local temp = st.temp or 98.6
@@ -1486,12 +1488,12 @@ local function chooseSurgeryToolFromState(st)
         return nil, nil, "Butuh Surgical Defibrillator (habis)!"
     end
 
-    -- 2. DARURAT: Pulse sangat lemah
+    -- 2. DARURAT: Pulse sangat lemah (Very weak)
     if blood <= 25 and has("SurgTransfusion") then
         return "TOOL", "SurgTransfusion", "Pulse Very weak -> Transfusion"
     end
 
-    -- 3. Pandangan tertutup total -> Sponge
+    -- 3. Pandangan tertutup total (Can't see!) -> Sponge
     if vis >= 2 and has("SurgSponge") then
         return "TOOL", "SurgSponge", "Darah menutupi pandangan -> Sponge"
     end
@@ -1505,21 +1507,22 @@ local function chooseSurgeryToolFromState(st)
         else
             if inc > 0 and has("SurgClamp") then
                 return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
-            elseif inc > 0 and blood <= 45 and has("SurgStitches") then
-                return "TOOL", "SurgStitches", "Darah kritis -> Stitches"
+            elseif blood <= 45 and has("SurgTransfusion") then
+                return "TOOL", "SurgTransfusion", "Darah kritis -> Transfusion"
             end
         end
     end
 
-    -- 5. Pulse lemah saat berdarah
+    -- 5. Pulse lemah (Weak) saat berdarah
     if blood <= 45 and bleed >= 2 and has("SurgTransfusion") then
         return "TOOL", "SurgTransfusion", "Pulse Weak + berdarah -> Transfusion"
     end
 
-    -- 6. Demam naik / tinggi
-    if rate >= 2 or temp >= 103.0 then
+    -- 6. Demam berbahaya saja: Climbing/Climbing fast (rate >= 2) ATAU suhu >= 106 F
+    --    (Suhu 101-105 F + Slowly rising diabaikan supaya tidak membuang turn)
+    if rate >= 2 or temp >= 106.0 then
         if not labKitDone and has("SurgLabKit") then
-            return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit dulu"
+            return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit"
         elseif has("SurgAntibiotics") then
             return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics"
         end
@@ -1533,17 +1536,10 @@ local function chooseSurgeryToolFromState(st)
             end
             return nil, nil, "Butuh Surgical Stitches (habis)!"
         end
-        if dirt >= 2 and has("SurgAntiseptic") then
+        if dirt >= 3 and has("SurgAntiseptic") then
             return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic"
         end
-        if (rate >= 1 or temp > 100.4) then
-            if not labKitDone and has("SurgLabKit") then
-                return "TOOL", "SurgLabKit", "Lab Kit akhir"
-            elseif has("SurgAntibiotics") then
-                return "TOOL", "SurgAntibiotics", "Antibiotics akhir"
-            end
-        end
-        if vis >= 1 and has("SurgSponge") then
+        if vis >= 2 and has("SurgSponge") then
             return "TOOL", "SurgSponge", "Sponge akhir"
         end
         return nil, nil, "Menunggu operasi selesai..."
@@ -1555,19 +1551,19 @@ local function chooseSurgeryToolFromState(st)
         return nil, nil, "Butuh Surgical Ultrasound (habis)!"
     end
 
-    -- 9. Tempat operasi kotor (Unclean / Unsanitary) sebelum memotong
-    if dirt >= 2 and has("SurgAntiseptic") then
-        return "TOOL", "SurgAntiseptic", "Area kotor -> Antiseptic"
+    -- 9. Antiseptic seperlunya saja: hanya saat Unsanitary (dirt >= 3)
+    if dirt >= 3 and has("SurgAntiseptic") then
+        return "TOOL", "SurgAntiseptic", "Unsanitary -> Antiseptic"
     end
 
-    -- 10. Tulang hancur (Shattered) butuh sayatan lalu Pins
+    -- 10. Tulang hancur (Shattered): wajib tidur sebelum menyayat, lalu Pins
     if shattered > 0 then
         if inc == 0 then
+            if (not isAsleep or needResleepForCut) and has("SurgAnesthetic") then
+                return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
+            end
             if not isAsleep then
-                if not nearComa and has("SurgAnesthetic") then
-                    return "TOOL", "SurgAnesthetic", "Bius sebelum Scalpel -> Anesthetic"
-                end
-                return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic (habis)!"
+                return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic!"
             end
             if has("SurgScalpel") then return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel" end
             return nil, nil, "Butuh Surgical Scalpel (habis)!"
@@ -1584,13 +1580,13 @@ local function chooseSurgeryToolFromState(st)
         return nil, nil, "Butuh Surgical Splint (habis)!"
     end
 
-    -- 12. Masih butuh sayatan (inc < needInc)
+    -- 12. Masih butuh sayatan (inc < needInc): wajib tidur dulu sebelum Scalpel!
     if needInc ~= nil and inc < needInc then
+        if (not isAsleep or needResleepForCut) and has("SurgAnesthetic") then
+            return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
+        end
         if not isAsleep then
-            if not nearComa and has("SurgAnesthetic") then
-                return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
-            end
-            return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic (habis)!"
+            return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic!"
         end
         if has("SurgScalpel") then
             return "TOOL", "SurgScalpel", string.format("Sayatan (%d/%d) -> Scalpel", inc, needInc)
@@ -1600,31 +1596,31 @@ local function chooseSurgeryToolFromState(st)
 
     -- 13. Siap FIX IT!
     if canFix then
-        if not isAsleep and not nearComa and has("SurgAnesthetic") then
+        if not isAsleep and safeToAnesth and has("SurgAnesthetic") then
             return "TOOL", "SurgAnesthetic", "Bius sebelum FIX IT -> Anesthetic"
         end
         return "FIX", nil, "Kondisi siap -> FIX IT!"
     end
 
-    -- 14. Kondisi pendukung jika FIX belum terbuka
+    -- 14. Kondisi penahan jika FIX belum terbuka (seperlunya saja)
     if inc > (needInc or 0) and has("SurgStitches") then
         return "TOOL", "SurgStitches", "Sayatan berlebih -> Stitches"
     end
     if bleed >= 2 and inc > 0 and has("SurgClamp") then
         return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
     end
-    if dirt >= 1 and has("SurgAntiseptic") then
+    if vis >= 1 and has("SurgSponge") then
+        return "TOOL", "SurgSponge", "Bersihkan darah -> Sponge"
+    end
+    if dirt >= 2 and has("SurgAntiseptic") then
         return "TOOL", "SurgAntiseptic", "Sterilisasi -> Antiseptic"
     end
-    if rate >= 1 or temp > 100.4 then
+    if (rate >= 1 or temp > 102.0) then
         if not labKitDone and has("SurgLabKit") then
             return "TOOL", "SurgLabKit", "Tes lab demam -> Lab Kit"
         elseif has("SurgAntibiotics") then
             return "TOOL", "SurgAntibiotics", "Turunkan suhu -> Antibiotics"
         end
-    end
-    if vis >= 1 and has("SurgSponge") then
-        return "TOOL", "SurgSponge", "Bersihkan darah -> Sponge"
     end
     if blood <= 45 and has("SurgTransfusion") then
         return "TOOL", "SurgTransfusion", "Kuatkan nadi -> Transfusion"
@@ -1750,7 +1746,12 @@ task.spawn(function()
                                     surgState = res.state
                                     surgInfo(formatSurgInfo(surgState))
                                 end
-                                if res.ok then
+                                local logLower = string.lower(tostring((res.state and res.state.log) or res.message or ""))
+                                if string.find(logLower, "slow", 1, true) then
+                                    surgStatus("Slow down doctor, jeda sebentar...")
+                                    lastSurgActionAt = os.clock() + 0.8
+                                    task.wait(0.8)
+                                elseif res.ok then
                                     surgFailStreak = 0
                                     surgStats.actions += 1
                                     updateSurgStats()
@@ -1774,7 +1775,7 @@ task.spawn(function()
                                         surgSessionOpen = false
                                         surgState = nil
                                     else
-                                        task.wait(0.35)
+                                        task.wait(0.45)
                                     end
                                 end
                             else
@@ -1784,7 +1785,7 @@ task.spawn(function()
                                     surgSessionOpen = false
                                     surgState = nil
                                 else
-                                    task.wait(0.35)
+                                    task.wait(0.45)
                                 end
                             end
                         end
@@ -1917,7 +1918,7 @@ local function setWidth(n)
 end
 
 local function setSurgDelay(val)
-    Surg.delay = math.clamp(math.floor(val * 20 + 0.5) / 20, 0.05, 1.00)
+    Surg.delay = math.clamp(math.floor(val * 20 + 0.5) / 20, 0.25, 1.50)
     if surgDelayLabel then
         surgDelayLabel.Text = string.format("%.2fs", Surg.delay)
     end
@@ -2539,49 +2540,9 @@ local function buildUI()
     surgHint.TextWrapped = true
     surgHint.TextXAlignment = Enum.TextXAlignment.Left
     surgHint.TextYAlignment = Enum.TextYAlignment.Top
-    surgHint.Text = "Memakai Direct Remote + membaca state fixed/lab/ultra server. Nyalakan Auto Surgery lalu Wrench pasien, atau nyalakan Auto Wrench di dekat Surg-E."
+    surgHint.Text = "Fokus menyembuhkan (tulang, sayatan, fix, jahit). Antiseptic/Antibiotics hanya saat darurat agar tidak boros turn. Jeda default 0.65s anti-slowdown."
     surgHint.Parent = pageSurg
 
     updateBPStats()
     refreshBPInfo()
-    bpStatus((BlockConfig and WorldGrid) and "Siap (Mode Turbo). Posisi & arah dikunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
-
-    updateFishStats()
-    fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
-
-    updateSurgStats()
-    surgInfo("Pasien: -")
-    surgStatus("Siap. Nyalakan Auto Surgery lalu Wrench pasien / Surg-E.")
-    refreshTabBadges()
-
-    local dragging, dragStart, startPos = false, nil, nil
-    header.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = main.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                end
-            end)
-        end
-    end)
-    track(UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end))
-    track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-        if not gameProcessed and input.KeyCode == Enum.KeyCode.RightControl then
-            main.Visible = not main.Visible
-        end
-    end))
-end
-
-buildUI()
-print("[GrowtopiaAutoHub v3.2] siap dipakai.")
+    bpStatus((BlockConfig
