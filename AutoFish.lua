@@ -1,10 +1,11 @@
 --[[
-    GROWTOPIA AUTO HUB (Break & Place v2.4 + Auto Fish v2)
-    Perbaikan v2.4:
-      - Mengunci posisi & arah (Kanan/Kiri) saat Auto Break / Auto Place aktif,
-        sehingga arah tidak lagi berbalik mengikuti kursor.
-      - Menahan atribut Facing2DLocal agar karakter tetap menghadap arah terkunci.
-      - Otomatis melewati blok Lock (WorldLock/BuilderLock/SmallLock/dll) & Bedrock.
+    GROWTOPIA AUTO HUB (Break & Place v2.5 + Auto Fish v2)
+    Perbaikan v2.5:
+      - Koordinat BFG (lockedCx, lockedCy) & arah (lockedDir) tetap terkunci
+        di tempat awal walaupun karakter bergerak menjauh / tile keluar layar.
+      - Jika mode Legit/Klik aktif lalu player menjauh dari posisi awal,
+        otomatis beralih ke Direct Remote ke koordinat yang terkunci.
+      - Menambahkan tombol Re-Lock untuk mengunci ulang posisi baru kapan saja.
 ]]
 
 local Players = game:GetService("Players")
@@ -65,11 +66,10 @@ local BP = {
 }
 local bpStats = { broken = 0, placed = 0 }
 
--- Pengunci posisi & arah agar tidak berubah mengikuti kursor
 local anchorLocked = false
 local lockedCx, lockedCy = nil, nil
 local lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-local manualDir = nil -- nil = ikuti arah saat tombol ON, 1 = paksa Kanan, -1 = paksa Kiri
+local manualDir = nil
 
 local Fish = {
     autoCast = false,
@@ -180,8 +180,9 @@ local function refreshBPInfo()
     if bpInfoLabel then
         local layerTxt = activeLayerIsBack and "Back" or "Front"
         local dirTxt = (lockedDir == -1) and "Kiri" or "Kanan"
+        local posTxt = (lockedCx and lockedCy) and string.format("(%d,%d)", lockedCx + lockedDir, lockedCy) or "(-)"
         local modeTxt = (BP.mode == "TURBO" and "Turbo") or keyMode
-        bpInfoLabel.Text = string.format("Depan (%s/%s): %s | %s", layerTxt, dirTxt, bpFrontText, modeTxt)
+        bpInfoLabel.Text = string.format("Target %s %s/%s: %s | %s", posTxt, layerTxt, dirTxt, bpFrontText, modeTxt)
     end
 end
 
@@ -236,7 +237,7 @@ local function refreshTabBadges()
 end
 
 ------------------------------------------------------------
--- 4. ENGINE A: AUTO BREAK & PLACE (v2.4)
+-- 4. ENGINE A: AUTO BREAK & PLACE (v2.5)
 ------------------------------------------------------------
 local punching = false
 
@@ -244,12 +245,24 @@ track(LocalPlayer:GetAttributeChangedSignal("HotbarSlots"):Connect(function()
     table.clear(slotItemCache)
 end))
 
--- Tahan arah hadap tetap di lockedDir saat Break/Place aktif
+local function isPlayerAtAnchor()
+    if not (BlockConfig and lockedCx and lockedCy) then return false end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+    return cx == lockedCx and cy == lockedCy
+end
+
+-- Saat berdiri di anchor dan memakai mode mouse/key, tahan Facing2DLocal agar kursor tidak membalik arah.
+-- Jika player sengaja berjalan menjauh, bebaskan arah visual supaya tidak mengganggu jalan.
 track(RunService.RenderStepped:Connect(function()
     if not alive then return end
     if anchorLocked then
-        if LocalPlayer:GetAttribute("Facing2DLocal") ~= lockedDir then
-            LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
+        if BP.mode ~= "TURBO" and isPlayerAtAnchor() then
+            if LocalPlayer:GetAttribute("Facing2DLocal") ~= lockedDir then
+                LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
+            end
         end
     elseif not manualDir then
         local cur = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
@@ -272,7 +285,6 @@ local function lockAnchorNow()
         lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
     end
     anchorLocked = true
-    LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
     refreshDirBtn()
     refreshBPInfo()
     return true
@@ -282,6 +294,7 @@ local function unlockAnchor()
     anchorLocked = false
     lockedCx, lockedCy = nil, nil
     refreshDirBtn()
+    refreshBPInfo()
 end
 
 local function ensurePunchTool()
@@ -408,7 +421,6 @@ local function frontCells()
     for d = 1, BP.width do
         local gx = lockedCx + lockedDir * d
         if BlockConfig.InBounds(gx, lockedCy) then
-            -- Jangan pernah menargetkan tile yang berisi Lock / Bedrock (mis. BuilderLock di d=2)
             local fg = WorldGrid and WorldGrid.get(gx, lockedCy, false)
             if isProtectedBlock(fg) then
                 break
@@ -578,7 +590,7 @@ local function bpStep()
     for i, c in ipairs(cells) do
         local blk = frontBlock(c.x, c.y)
         if blk == nil then
-            bpStatus("Tile depan tidak terbaca (WorldGrid)")
+            bpStatus("Tile target tidak terbaca (WorldGrid)")
             bpReleaseAll()
             return
         end
@@ -613,6 +625,10 @@ local function bpStep()
     end
     if brokeSomething then breakStallStart = os.clock() end
 
+    -- Jika player menjauh dari titik awal, paksa jalur Direct agar tetap bekerja di titik awal
+    local movedAway = not isPlayerAtAnchor()
+    local effectiveMode = (movedAway and "TURBO") or BP.mode
+
     if BP.autoBreak and not BP.autoPlace then
         bpPhase = "break"
     elseif BP.autoPlace and not BP.autoBreak then
@@ -626,7 +642,7 @@ local function bpStep()
         elseif bpPhase == "place" and allOcc then
             bpPhase = "break"
             breakStallStart = os.clock()
-        elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > (BP.mode == "TURBO" and 0.8 or 2.0) then
+        elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > (effectiveMode == "TURBO" and 0.8 or 2.0) then
             bpPhase = "break"
             breakStallStart = os.clock()
         end
@@ -647,7 +663,7 @@ local function bpStep()
             end
 
             lastAction = "break"
-            if BP.mode == "TURBO" then
+            if effectiveMode == "TURBO" then
                 punchSet(false)
                 stopClickBreak()
                 if not BlockAction then
@@ -657,9 +673,9 @@ local function bpStep()
                 if target and (now - lastDirectHit) >= hitInterval() then
                     lastDirectHit = now
                     BlockAction:FireServer("Hit", target.x, target.y)
-                    bpStatus("Turbo Break: " .. bpFrontText)
+                    bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ") .. bpFrontText)
                 end
-            elseif BP.mode == "CLICK" then
+            elseif effectiveMode == "CLICK" then
                 punchSet(false)
                 ensurePunchTool()
                 if target then clickBreakStep(target) end
@@ -698,7 +714,7 @@ local function bpStep()
             stopClickBreak()
             breakStallStart = 0
             lastAction = nil
-            bpStatus("Semua tile depan kosong, menunggu...")
+            bpStatus("Semua tile target kosong, menunggu...")
         end
     else
         punchSet(false)
@@ -713,7 +729,7 @@ local function bpStep()
 
         if target then
             lastAction = "place"
-            if BP.mode == "TURBO" then
+            if effectiveMode == "TURBO" then
                 if not BlockAction then
                     bpStatus("BlockAction remote tidak ditemukan")
                     return
@@ -733,7 +749,7 @@ local function bpStep()
                 if (now - lastDirectPlace) >= 0.125 then
                     lastDirectPlace = now
                     BlockAction:FireServer("Place", target.x, target.y, itemId)
-                    bpStatus("Turbo Place: " .. tostring(itemId))
+                    bpStatus((movedAway and "Jarak Jauh Place: " or "Turbo Place: ") .. tostring(itemId))
                 end
             else
                 placeStepMouse(target)
@@ -741,7 +757,7 @@ local function bpStep()
         else
             stopPlacing()
             lastAction = nil
-            bpStatus("Semua tile depan sudah terisi")
+            bpStatus("Semua tile target sudah terisi")
         end
     end
 
@@ -1547,7 +1563,7 @@ local function buildUI()
     setSlot(BP.slot)
     setWidth(BP.width)
 
-    -- Baris Pengunci Arah
+    -- Baris Pengunci Arah + Re-Lock Posisi
     local dirCard = Instance.new("Frame")
     dirCard.Position = UDim2.fromOffset(12, 170)
     dirCard.Size = UDim2.new(1, -24, 0, 34)
@@ -1559,7 +1575,7 @@ local function buildUI()
     local dirLbl = Instance.new("TextLabel")
     dirLbl.BackgroundTransparency = 1
     dirLbl.Position = UDim2.fromOffset(12, 0)
-    dirLbl.Size = UDim2.fromOffset(76, 34)
+    dirLbl.Size = UDim2.fromOffset(72, 34)
     dirLbl.Font = Enum.Font.GothamSemibold
     dirLbl.Text = "Arah Target"
     dirLbl.TextSize = 12
@@ -1568,8 +1584,8 @@ local function buildUI()
     dirLbl.Parent = dirCard
 
     dirBtn = Instance.new("TextButton")
-    dirBtn.Position = UDim2.new(0, 92, 0.5, -12)
-    dirBtn.Size = UDim2.new(1, -100, 0, 24)
+    dirBtn.Position = UDim2.new(0, 88, 0.5, -12)
+    dirBtn.Size = UDim2.new(1, -154, 0, 24)
     dirBtn.Font = Enum.Font.GothamBold
     dirBtn.TextSize = 11
     dirBtn.TextColor3 = THEME.text
@@ -1580,7 +1596,6 @@ local function buildUI()
         if anchorLocked then
             lockedDir = (lockedDir == 1) and -1 or 1
             manualDir = lockedDir
-            LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
             bpReleaseAll()
         else
             if manualDir == nil then
@@ -1598,6 +1613,22 @@ local function buildUI()
         end
         refreshDirBtn()
         refreshBPInfo()
+    end)
+
+    local reLockBtn = Instance.new("TextButton")
+    reLockBtn.Position = UDim2.new(1, -62, 0.5, -12)
+    reLockBtn.Size = UDim2.fromOffset(54, 24)
+    reLockBtn.BackgroundColor3 = THEME.btn
+    reLockBtn.Font = Enum.Font.GothamBold
+    reLockBtn.Text = "Re-Lock"
+    reLockBtn.TextSize = 11
+    reLockBtn.TextColor3 = THEME.text
+    reLockBtn.Parent = dirCard
+    addCorner(reLockBtn, 6)
+    reLockBtn.MouseButton1Click:Connect(function()
+        lockAnchorNow()
+        bpReleaseAll()
+        bpStatus("Posisi baru dikunci di sekitar karakter")
     end)
 
     local modeCard = Instance.new("Frame")
@@ -1691,7 +1722,7 @@ local function buildUI()
     bpHint.TextColor3 = THEME.muted
     bpHint.TextWrapped = true
     bpHint.TextXAlignment = Enum.TextXAlignment.Left
-    bpHint.Text = "Arah & posisi terkunci otomatis saat ON. Tekan RightCtrl untuk hide/show UI."
+    bpHint.Text = "Target terkunci di titik awal walau bergerak menjauh. RightCtrl: hide/show UI."
     bpHint.Parent = pageBP
 
     --------------------------------------------------------
@@ -1761,7 +1792,7 @@ local function buildUI()
 
     updateBPStats()
     refreshBPInfo()
-    bpStatus((BlockConfig and WorldGrid) and "Siap (Mode Turbo). Arah akan terkunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
+    bpStatus((BlockConfig and WorldGrid) and "Siap (Mode Turbo). Posisi & arah dikunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
 
     updateFishStats()
     fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
@@ -1797,4 +1828,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub v2.4] siap dipakai. Perfect=" .. tostring(PERFECT))
+print("[GrowtopiaAutoHub v2.5] siap dipakai. Perfect=" .. tostring(PERFECT))
