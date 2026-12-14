@@ -800,11 +800,11 @@ do
     local surgBackpack, surgSessionOpen, surgGx, surgGy = {}, false, nil, nil
     local surgState, labKitDone, forceToolNext, countedResult = nil, false, nil, false
     local lastActionAt, lastOpenedAt, failStreak, lastWrenchAt = 0, 0, 0, 0
-    local guards = { antiBioCap = false, antiSeptCap = false, transCap = false, spongeCap = false, sameTool = nil, sameCount = 0 }
+    local guards = { antiBioCap = false, antiSeptCap = false, transCap = false, spongeCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
 
     local function resetSessionVars()
         surgState = nil; labKitDone = false; forceToolNext = nil; countedResult = false; failStreak = 0
-        guards = { antiBioCap = false, antiSeptCap = false, transCap = false, spongeCap = false, sameTool = nil, sameCount = 0 }
+        guards = { antiBioCap = false, antiSeptCap = false, transCap = false, spongeCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
     end
 
     local function refreshBag()
@@ -994,9 +994,12 @@ do
             return nil, nil, "Menunggu Bird Flu selesai..."
         end
 
-        -- 3. Jaga demam, kebersihan, & pendarahan berat selama operasi
-        if rate >= 2 or (temp >= 103.5 and not guards.antiBioCap) then
-            if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit"
+        -- 3. Jaga demam (rate >= 1 langsung obati!), kebersihan, & pendarahan selama operasi
+        if bleed >= 1 and inc == 0 and has("SurgStitches") then
+            return "TOOL", "SurgStitches", "Hentikan pendarahan awal -> Stitches"
+        end
+        if rate >= 1 or (temp >= 102.5 and not guards.antiBioCap) then
+            if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Demam/risiko -> Lab Kit"
             elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics" end
         end
         if dirt >= 2 and not guards.antiSeptCap and has("SurgAntiseptic") then
@@ -1013,9 +1016,8 @@ do
                 if has("SurgStitches") then return "TOOL", "SurgStitches", "Menutup pasien (" .. inc .. " inc) -> Stitches" end
                 return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
             end
-            if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic" end
-            if vis >= 1 and not guards.spongeCap and has("SurgSponge") then return "TOOL", "SurgSponge", "Sponge akhir" end
-            if (rate >= 1 or (temp > 100.4 and not guards.antiBioCap)) then
+            if dirt >= 2 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic" end
+            if (rate >= 2 or (temp >= 104.5 and not guards.antiBioCap)) then
                 if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Lab akhir -> Lab Kit"
                 elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan suhu akhir -> Antibiotics" end
             end
@@ -1028,10 +1030,9 @@ do
             if boneRequired then return nil, "SurgUltrasound", "Butuh Surgical Ultrasound (habis)!" end
         end
 
-        -- 6. Tulang hancur & patah
+        -- 6. Tulang hancur & patah (jaga tetap tidur saat ada sayatan/tindakan tulang)
         if shattered > 0 then
             if inc == 0 then
-                if vis >= 1 and not guards.spongeCap and has("SurgSponge") then return "TOOL", "SurgSponge", "Bersihkan sebelum sayat -> Sponge" end
                 if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Sterilisasi sebelum sayat -> Antiseptic" end
                 if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic" end
                 if not isAsleep then
@@ -1040,17 +1041,24 @@ do
                 end
                 if has("SurgScalpel") then return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel" end
                 return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
-            elseif has("SurgPins") then return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins"
-            else return nil, "SurgPins", "Butuh Surgical Pins (habis)!" end
+            else
+                if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then
+                    return "TOOL", "SurgAnesthetic", "Jaga pasien tidur (Pins) -> Anesthetic"
+                end
+                if has("SurgPins") then return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins" end
+                return nil, "SurgPins", "Butuh Surgical Pins (habis)!"
+            end
         end
         if broken > 0 then
+            if inc > 0 and (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then
+                return "TOOL", "SurgAnesthetic", "Jaga pasien tidur (Splint) -> Anesthetic"
+            end
             if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
             return nil, "SurgSplint", "Butuh Surgical Splint (habis)!"
         end
 
         -- 7. Sayatan sesuai kebutuhan
         if needInc ~= nil and inc < needInc then
-            if vis >= 1 and not guards.spongeCap and has("SurgSponge") then return "TOOL", "SurgSponge", "Bersihkan sebelum sayat -> Sponge" end
             if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Sterilisasi sebelum sayat -> Antiseptic" end
             if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic" end
             if not isAsleep then
@@ -1061,25 +1069,24 @@ do
             return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
         end
 
-        -- 8. Pastikan semua indikator HIJAU sebelum FIX IT!
-        if vis >= 1 and not guards.spongeCap and has("SurgSponge") then
-            return "TOOL", "SurgSponge", "Hijaukan Visibility -> Sponge"
-        end
-        if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then
-            return "TOOL", "SurgAntiseptic", "Hijaukan Site -> Antiseptic"
-        end
-        if rate >= 1 or (temp > 100.4 and not guards.antiBioCap) then
-            if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Hijaukan Fever -> Lab Kit"
-            elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Hijaukan Temp/Fever -> Antibiotics" end
-        end
-        if bleed >= 1 and inc == 0 and has("SurgStitches") then
-            return "TOOL", "SurgStitches", "Hijaukan Bleeding -> Stitches"
-        end
-        if blood <= 70 and not guards.transCap and has("SurgTransfusion") then
-            return "TOOL", "SurgTransfusion", "Hijaukan Pulse -> Transfusion"
-        end
-        if inc > (needInc or 0) and has("SurgStitches") then
-            return "TOOL", "SurgStitches", "Tutup sayatan berlebih -> Stitches"
+        -- 8. Pastikan indikator penting HIJAU sebelum FIX IT (hemat Sponge: hanya vis >= 2)
+        if not canFix or guards.preFixOps < 6 then
+            if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then
+                return "TOOL", "SurgAntiseptic", "Hijaukan Site -> Antiseptic"
+            end
+            if rate >= 1 or (temp > 100.4 and not guards.antiBioCap) then
+                if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Hijaukan Fever -> Lab Kit"
+                elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Hijaukan Temp/Fever -> Antibiotics" end
+            end
+            if bleed >= 1 and inc == 0 and has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Hijaukan Bleeding -> Stitches"
+            end
+            if blood <= 65 and not guards.transCap and has("SurgTransfusion") then
+                return "TOOL", "SurgTransfusion", "Hijaukan Pulse -> Transfusion"
+            end
+            if inc > (needInc or 0) and has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Tutup sayatan berlebih -> Stitches"
+            end
         end
         if (not isAsleep or (sleep <= 1 and safeAnesth)) and not nearComa and has("SurgAnesthetic") then
             return "TOOL", "SurgAnesthetic", "Hijaukan Status (tidur) -> Anesthetic"
@@ -1170,6 +1177,7 @@ do
                                         Shared.surgStatus("Slow down doctor, jeda sebentar..."); lastActionAt = os.clock() + 0.7; task.wait(0.7)
                                     elseif res.ok then
                                         failStreak = 0; surgStats.actions += 1; Shared.updateSurgStats()
+                                        if prevSt and prevSt.canFix and kind == "TOOL" then guards.preFixOps += 1 end
                                         if not string.find(low, "fail", 1, true) then
                                             local key = kind == "FIX" and "FIX" or tid
                                             guards.sameCount = (guards.sameTool == key) and (guards.sameCount + 1) or 1
