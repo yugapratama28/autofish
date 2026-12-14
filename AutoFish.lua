@@ -1,8 +1,8 @@
 --[[
-    GROWTOPIA AUTO HUB v3.3
+    GROWTOPIA AUTO HUB v3.2
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
     - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land)
-    - Tab 3: Auto Surgery (Direct Remote + Anti-Spam Antiseptic/Fever + Anti-Slowdown)
+    - Tab 3: Auto Surgery (Direct Remote SurgeryAction + AI 13 Tools + st.fixed/lab/ultra)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -34,1919 +34,1829 @@ end
 ------------------------------------------------------------
 -- 1. Modul game & state bersama
 ------------------------------------------------------------
-local GameMods = {
-    PERFECT = 0.85,
-    ACCEL = 3.4,
-    LATENCY = 0.04,
-}
-pcall(function() GameMods.BlockConfig = require(ReplicatedStorage:WaitForChild("BlockConfig", 5)) end)
-pcall(function() GameMods.WorldGrid = require(ReplicatedStorage:WaitForChild("WorldGrid", 5)) end)
-pcall(function() GameMods.BlockAction = ReplicatedStorage:WaitForChild("BlockAction", 5) end)
-pcall(function() GameMods.FishingAction = ReplicatedStorage:WaitForChild("FishingAction", 5) end)
-pcall(function() GameMods.SurgeryAction = ReplicatedStorage:WaitForChild("SurgeryAction", 5) end)
-pcall(function() GameMods.BackpackGet = ReplicatedStorage:WaitForChild("BackpackGet", 5) end)
-pcall(function() GameMods.BackpackSync = ReplicatedStorage:WaitForChild("BackpackSync", 5) end)
+local BlockConfig, WorldGrid, BlockAction, FishingAction, SurgeryAction, BackpackGet, BackpackSync
+pcall(function() BlockConfig = require(ReplicatedStorage:WaitForChild("BlockConfig", 5)) end)
+pcall(function() WorldGrid = require(ReplicatedStorage:WaitForChild("WorldGrid", 5)) end)
+pcall(function() BlockAction = ReplicatedStorage:WaitForChild("BlockAction", 5) end)
+pcall(function() FishingAction = ReplicatedStorage:WaitForChild("FishingAction", 5) end)
+pcall(function() SurgeryAction = ReplicatedStorage:WaitForChild("SurgeryAction", 5) end)
+pcall(function() BackpackGet = ReplicatedStorage:WaitForChild("BackpackGet", 5) end)
+pcall(function() BackpackSync = ReplicatedStorage:WaitForChild("BackpackSync", 5) end)
+
+local PERFECT = 0.85
 pcall(function()
-    if GameMods.BlockConfig and GameMods.BlockConfig.Fishing and GameMods.BlockConfig.Fishing.PerfectCast then
-        GameMods.PERFECT = GameMods.BlockConfig.Fishing.PerfectCast
+    if BlockConfig and BlockConfig.Fishing and BlockConfig.Fishing.PerfectCast then
+        PERFECT = BlockConfig.Fishing.PerfectCast
     end
 end)
 
-local BP = { autoBreak = false, autoPlace = false, slot = 2, width = 2, mode = "TURBO" }
+local ACCEL = 3.4
+local LATENCY = 0.04
+
+-- State Break & Place
+local BP = {
+    autoBreak = false,
+    autoPlace = false,
+    slot = 2,
+    width = 2,
+    mode = "TURBO",
+}
 local bpStats = { broken = 0, placed = 0 }
 
-local Fish = { autoCast = false, autoReel = true, instantCatch = true, autoRecast = false }
+local anchorLocked = false
+local lockedCx, lockedCy = nil, nil
+local lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+local manualDir = nil
+
+-- State Auto Fish
+local Fish = {
+    autoCast = false,
+    autoReel = true,
+    instantCatch = true,
+    autoRecast = false,
+}
 local fishStats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
 
-local Surg = { autoSolve = false, autoClose = true, autoWrench = false, delay = 0.65 }
-local surgStats = { success = 0, fail = 0, actions = 0 }
-
-local Input = {}
-local Shared = {
-    bpFrontText = "-",
-    keyMode = "Turbo",
-    activeLayerIsBack = false,
-    anchorLocked = false,
-    lockedCx = nil,
-    lockedCy = nil,
-    lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1,
-    manualDir = nil,
-    fishToggleRefreshers = {},
+-- State Auto Surgery
+local Surg = {
+    autoSolve = false,
+    autoClose = true,
+    autoWrench = false,
+    delay = 0.25,
 }
-local CleanupList = {}
+local surgStats = { success = 0, fail = 0, actions = 0 }
 
 ------------------------------------------------------------
 -- 2. Input virtual bersama (keyboard & mouse)
 ------------------------------------------------------------
-do
-    local VIM
-    pcall(function()
-        VIM = game:GetService("VirtualInputManager")
+local VIM
+pcall(function()
+    VIM = game:GetService("VirtualInputManager")
+end)
+
+local lastScriptMouseClock = 0
+
+local function sendKey(down, kc)
+    if not VIM or not kc then return false end
+    local ok = pcall(function()
+        VIM:SendKeyEvent(down, kc, false, game)
     end)
+    return ok
+end
 
-    Input.lastScriptMouseClock = 0
-    Input.mode = nil
+local function tapKey(kc)
+    if not sendKey(true, kc) then return false end
+    task.wait(0.05)
+    sendKey(false, kc)
+    return true
+end
 
-    function Input.sendKey(down, kc)
-        if not VIM or not kc then return false end
+local function moveMouse(x, y)
+    if VIM then
         local ok = pcall(function()
-            VIM:SendKeyEvent(down, kc, false, game)
+            VIM:SendMouseMoveEvent(x, y, game)
         end)
-        return ok
+        if ok then return true end
     end
+    if mousemoveabs then
+        local ok = pcall(mousemoveabs, x, y)
+        if ok then return true end
+    end
+    return false
+end
 
-    function Input.tapKey(kc)
-        if not Input.sendKey(true, kc) then return false end
-        task.wait(0.05)
-        Input.sendKey(false, kc)
-        return true
-    end
+local function screenCenter()
+    local cam = Workspace.CurrentCamera
+    local vs = cam and cam.ViewportSize or Vector2.new(960, 540)
+    return Vector2.new(vs.X / 2, vs.Y / 2)
+end
 
-    function Input.moveMouse(x, y)
-        if VIM then
-            local ok = pcall(function()
-                VIM:SendMouseMoveEvent(x, y, game)
-            end)
-            if ok then return true end
+local inputMode = nil
+local function sendMouseRaw(down, x, y, preferExec)
+    lastScriptMouseClock = os.clock()
+    if (not preferExec) and inputMode ~= "EXEC" and VIM then
+        local ok = pcall(function()
+            VIM:SendMouseButtonEvent(x, y, 0, down, game, 1)
+        end)
+        if ok then
+            if preferExec ~= nil then inputMode = "VIM" end
+            return true
         end
-        if mousemoveabs then
-            local ok = pcall(mousemoveabs, x, y)
-            if ok then return true end
-        end
-        return false
     end
+    local fn = down and mouse1press or mouse1release
+    if fn then
+        local ok = pcall(fn)
+        if ok then
+            if preferExec ~= nil then inputMode = "EXEC" end
+            return true
+        end
+    end
+    return false
+end
 
-    function Input.screenCenter()
-        local cam = Workspace.CurrentCamera
-        local vs = cam and cam.ViewportSize or Vector2.new(960, 540)
-        return Vector2.new(vs.X / 2, vs.Y / 2)
-    end
-
-    function Input.sendMouseRaw(down, x, y, preferExec)
-        Input.lastScriptMouseClock = os.clock()
-        if (not preferExec) and Input.mode ~= "EXEC" and VIM then
-            local ok = pcall(function()
-                VIM:SendMouseButtonEvent(x, y, 0, down, game, 1)
-            end)
-            if ok then
-                if preferExec ~= nil then Input.mode = "VIM" end
-                return true
-            end
+local function slotKeyCode(n)
+    local want = Enum.KeyCode.One.Value + (n - 1)
+    for _, kc in ipairs(Enum.KeyCode:GetEnumItems()) do
+        if kc.Value == want then
+            return kc
         end
-        local fn = down and mouse1press or mouse1release
-        if fn then
-            local ok = pcall(fn)
-            if ok then
-                if preferExec ~= nil then Input.mode = "EXEC" end
-                return true
-            end
-        end
-        return false
     end
-
-    function Input.slotKeyCode(n)
-        local want = Enum.KeyCode.One.Value + (n - 1)
-        for _, kc in ipairs(Enum.KeyCode:GetEnumItems()) do
-            if kc.Value == want then
-                return kc
-            end
-        end
-        return nil
-    end
+    return nil
 end
 
 ------------------------------------------------------------
--- 3. Helper pembaruan UI
+-- 3. Referensi UI & helper pembaruan teks
 ------------------------------------------------------------
-do
-    function Shared.bpStatus(text)
-        if Shared.bpStatusLabel then Shared.bpStatusLabel.Text = "Status: " .. text end
-    end
+local ui
+local bpStatusLabel, bpInfoLabel, bpStatsLabel, slotLabel, widthLabel, breakModeBtn, dirBtn
+local fishStatusLabel, fishStatsLabel
+local surgStatusLabel, surgInfoLabel, surgStatsLabel, surgDelayLabel
+local fishToggleRefreshers = {}
+local bpTabBadge, fishTabBadge, surgTabBadge
 
-    function Shared.refreshBPInfo()
-        if Shared.bpInfoLabel then
-            local layerTxt = Shared.activeLayerIsBack and "Back" or "Front"
-            local dirTxt = (Shared.lockedDir == -1) and "Kiri" or "Kanan"
-            local posTxt = (Shared.lockedCx and Shared.lockedCy)
-                and string.format("(%d,%d)", Shared.lockedCx + Shared.lockedDir, Shared.lockedCy)
-                or "(-)"
-            local modeTxt = (BP.mode == "TURBO" and "Turbo") or Shared.keyMode
-            Shared.bpInfoLabel.Text = string.format("Target %s %s/%s: %s | %s",
-                posTxt, layerTxt, dirTxt, Shared.bpFrontText, modeTxt)
-        end
-    end
+local bpFrontText = "-"
+local keyMode = "Turbo"
+local activeLayerIsBack = false
+local slotItemCache = {}
 
-    function Shared.refreshDirBtn()
-        local btn = Shared.dirBtn
-        if not btn then return end
-        local d = Shared.manualDir or Shared.lockedDir
-        local arah = (d == -1) and "Kiri (<)" or "Kanan (>)"
-        if Shared.anchorLocked then
-            btn.Text = arah .. " [Terkunci]"
-            btn.BackgroundColor3 = Color3.fromRGB(38, 110, 74)
-        elseif Shared.manualDir then
-            btn.Text = arah .. " [Manual]"
-            btn.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
-        else
-            btn.Text = arah .. " [Auto]"
-            btn.BackgroundColor3 = Color3.fromRGB(45, 51, 68)
-        end
-    end
+local function bpStatus(text)
+    if bpStatusLabel then bpStatusLabel.Text = "Status: " .. text end
+end
 
-    function Shared.updateBPStats()
-        if Shared.bpStatsLabel then
-            Shared.bpStatsLabel.Text = string.format("Pecah: %d   |   Taruh: %d", bpStats.broken, bpStats.placed)
-        end
+local function refreshBPInfo()
+    if bpInfoLabel then
+        local layerTxt = activeLayerIsBack and "Back" or "Front"
+        local dirTxt = (lockedDir == -1) and "Kiri" or "Kanan"
+        local posTxt = (lockedCx and lockedCy) and string.format("(%d,%d)", lockedCx + lockedDir, lockedCy) or "(-)"
+        local modeTxt = (BP.mode == "TURBO" and "Turbo") or keyMode
+        bpInfoLabel.Text = string.format("Target %s %s/%s: %s | %s", posTxt, layerTxt, dirTxt, bpFrontText, modeTxt)
     end
+end
 
-    function Shared.fishStatus(text)
-        if Shared.fishStatusLabel then Shared.fishStatusLabel.Text = "Status: " .. text end
+local function refreshDirBtn()
+    if not dirBtn then return end
+    local d = manualDir or lockedDir
+    local arah = (d == -1) and "Kiri (←)" or "Kanan (→)"
+    if anchorLocked then
+        dirBtn.Text = arah .. " [Terkunci]"
+        dirBtn.BackgroundColor3 = Color3.fromRGB(38, 110, 74)
+    elseif manualDir then
+        dirBtn.Text = arah .. " [Manual]"
+        dirBtn.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
+    else
+        dirBtn.Text = arah .. " [Auto]"
+        dirBtn.BackgroundColor3 = Color3.fromRGB(45, 51, 68)
     end
+end
 
-    function Shared.updateFishStats()
-        if Shared.fishStatsLabel then
-            Shared.fishStatsLabel.Text = string.format("Perfect: %d/%d  |  Dapat: %d  |  Lepas: %d",
-                fishStats.perfect, fishStats.casts, fishStats.caught, fishStats.lost)
-        end
+local function updateBPStats()
+    if bpStatsLabel then
+        bpStatsLabel.Text = string.format("Pecah: %d   |   Taruh: %d", bpStats.broken, bpStats.placed)
     end
+end
 
-    function Shared.surgStatus(text)
-        if Shared.surgStatusLabel then Shared.surgStatusLabel.Text = "Status: " .. text end
-    end
+local function fishStatus(text)
+    if fishStatusLabel then fishStatusLabel.Text = "Status: " .. text end
+end
 
-    function Shared.surgInfo(text)
-        if Shared.surgInfoLabel then Shared.surgInfoLabel.Text = text end
+local function updateFishStats()
+    if fishStatsLabel then
+        fishStatsLabel.Text = string.format("Perfect: %d/%d  |  Dapat: %d  |  Lepas: %d",
+            fishStats.perfect, fishStats.casts, fishStats.caught, fishStats.lost)
     end
+end
 
-    function Shared.updateSurgStats()
-        if Shared.surgStatsLabel then
-            Shared.surgStatsLabel.Text = string.format("Sukses: %d  |  Gagal: %d  |  Aksi: %d",
-                surgStats.success, surgStats.fail, surgStats.actions)
-        end
-    end
+local function surgStatus(text)
+    if surgStatusLabel then surgStatusLabel.Text = "Status: " .. text end
+end
 
-    function Shared.refreshFishToggles()
-        for _, fn in ipairs(Shared.fishToggleRefreshers) do fn() end
-    end
+local function surgInfo(text)
+    if surgInfoLabel then surgInfoLabel.Text = text end
+end
 
-    function Shared.refreshTabBadges()
-        if Shared.bpTabBadge then Shared.bpTabBadge.Visible = (BP.autoBreak or BP.autoPlace) end
-        if Shared.fishTabBadge then Shared.fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast) end
-        if Shared.surgTabBadge then Shared.surgTabBadge.Visible = (Surg.autoSolve or Surg.autoWrench) end
+local function updateSurgStats()
+    if surgStatsLabel then
+        surgStatsLabel.Text = string.format("Sukses: %d  |  Gagal: %d  |  Aksi: %d",
+            surgStats.success, surgStats.fail, surgStats.actions)
     end
+end
+
+local function refreshFishToggles()
+    for _, fn in ipairs(fishToggleRefreshers) do fn() end
+end
+
+local function refreshTabBadges()
+    if bpTabBadge then bpTabBadge.Visible = (BP.autoBreak or BP.autoPlace) end
+    if fishTabBadge then fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast) end
+    if surgTabBadge then surgTabBadge.Visible = (Surg.autoSolve or Surg.autoWrench) end
 end
 
 ------------------------------------------------------------
 -- 4. ENGINE A: AUTO BREAK & PLACE (v2.5)
 ------------------------------------------------------------
-do
-    local BlockConfig = GameMods.BlockConfig
-    local WorldGrid = GameMods.WorldGrid
-    local BlockAction = GameMods.BlockAction
+local punching = false
 
-    local slotItemCache = {}
-    local punching = false
-    local aimOffset = Vector2.new(0, 0)
-    local placing, placeCell, placeStart, placePhaseStart, placeX, placeY = false, nil, 0, 0, 0, 0
-    local slotChosen = false
-    local clickBreaking, breakCell, breakClickX, breakClickY = false, nil, 0, 0
-    local lastDirectHit, lastDirectPlace = 0, 0
-    local autoStage, breakStallStart = 1, 0
-    local bpPhase, lastOccs, lastAction = nil, nil, nil
+track(LocalPlayer:GetAttributeChangedSignal("HotbarSlots"):Connect(function()
+    table.clear(slotItemCache)
+end))
 
-    track(LocalPlayer:GetAttributeChangedSignal("HotbarSlots"):Connect(function()
-        table.clear(slotItemCache)
-    end))
+local function isPlayerAtAnchor()
+    if not (BlockConfig and lockedCx and lockedCy) then return false end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+    return cx == lockedCx and cy == lockedCy
+end
 
-    local function isPlayerAtAnchor()
-        if not (BlockConfig and Shared.lockedCx and Shared.lockedCy) then return false end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then return false end
-        local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
-        return cx == Shared.lockedCx and cy == Shared.lockedCy
-    end
-
-    track(RunService.RenderStepped:Connect(function()
-        if not alive then return end
-        if Shared.anchorLocked then
-            if BP.mode ~= "TURBO" and isPlayerAtAnchor() then
-                if LocalPlayer:GetAttribute("Facing2DLocal") ~= Shared.lockedDir then
-                    LocalPlayer:SetAttribute("Facing2DLocal", Shared.lockedDir)
-                end
-            end
-        elseif not Shared.manualDir then
-            local cur = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-            if cur ~= Shared.lockedDir then
-                Shared.lockedDir = cur
-                Shared.refreshDirBtn()
+track(RunService.RenderStepped:Connect(function()
+    if not alive then return end
+    if anchorLocked then
+        if BP.mode ~= "TURBO" and isPlayerAtAnchor() then
+            if LocalPlayer:GetAttribute("Facing2DLocal") ~= lockedDir then
+                LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
             end
         end
-    end))
+    elseif not manualDir then
+        local cur = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+        if cur ~= lockedDir then
+            lockedDir = cur
+            refreshDirBtn()
+        end
+    end
+end))
 
-    local function lockAnchorNow()
-        if not BlockConfig then return false end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then return false end
-        Shared.lockedCx, Shared.lockedCy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
-        Shared.lockedDir = Shared.manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
-        Shared.anchorLocked = true
-        Shared.refreshDirBtn()
-        Shared.refreshBPInfo()
+local function lockAnchorNow()
+    if not BlockConfig then return false end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    lockedCx, lockedCy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+    lockedDir = manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
+    anchorLocked = true
+    refreshDirBtn()
+    refreshBPInfo()
+    return true
+end
+
+local function unlockAnchor()
+    anchorLocked = false
+    lockedCx, lockedCy = nil, nil
+    refreshDirBtn()
+    refreshBPInfo()
+end
+
+local function ensurePunchTool()
+    local tool = LocalPlayer:GetAttribute("HotbarTool")
+    if tool == "Punch" then return true end
+    tapKey(slotKeyCode(1))
+    task.wait(0.1)
+    if LocalPlayer:GetAttribute("HotbarTool") == "Wrench" then
+        tapKey(slotKeyCode(1))
+        task.wait(0.1)
+    end
+    return LocalPlayer:GetAttribute("HotbarTool") == "Punch"
+end
+
+local function ensureWrenchTool()
+    local tool = LocalPlayer:GetAttribute("HotbarTool")
+    if tool == "Wrench" then return true end
+    tapKey(slotKeyCode(1))
+    task.wait(0.12)
+    if LocalPlayer:GetAttribute("HotbarTool") == "Punch" then
+        tapKey(slotKeyCode(1))
+        task.wait(0.12)
+    end
+    return LocalPlayer:GetAttribute("HotbarTool") == "Wrench"
+end
+
+local function ensureBlockSlot()
+    if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then
         return true
     end
+    tapKey(slotKeyCode(BP.slot))
+    task.wait(0.12)
+    return LocalPlayer:GetAttribute("HotbarTool") == "Item"
+end
 
-    local function unlockAnchor()
-        Shared.anchorLocked = false
-        Shared.lockedCx, Shared.lockedCy = nil, nil
-        Shared.refreshDirBtn()
-        Shared.refreshBPInfo()
-    end
-
-    local function ensurePunchTool()
-        local tool = LocalPlayer:GetAttribute("HotbarTool")
-        if tool == "Punch" then return true end
-        Input.tapKey(Input.slotKeyCode(1))
-        task.wait(0.1)
-        if LocalPlayer:GetAttribute("HotbarTool") == "Wrench" then
-            Input.tapKey(Input.slotKeyCode(1))
-            task.wait(0.1)
-        end
-        return LocalPlayer:GetAttribute("HotbarTool") == "Punch"
-    end
-
-    local function ensureWrenchTool()
-        local tool = LocalPlayer:GetAttribute("HotbarTool")
-        if tool == "Wrench" then return true end
-        Input.tapKey(Input.slotKeyCode(1))
-        task.wait(0.12)
-        if LocalPlayer:GetAttribute("HotbarTool") == "Punch" then
-            Input.tapKey(Input.slotKeyCode(1))
-            task.wait(0.12)
-        end
-        return LocalPlayer:GetAttribute("HotbarTool") == "Wrench"
-    end
-
-    local function ensureBlockSlot()
+local function getPlaceItemId()
+    if slotItemCache[BP.slot] then return slotItemCache[BP.slot] end
+    tapKey(slotKeyCode(BP.slot))
+    local t0 = os.clock()
+    while alive and os.clock() - t0 < 0.25 do
         if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then
-            return true
+            break
         end
-        Input.tapKey(Input.slotKeyCode(BP.slot))
-        task.wait(0.12)
-        return LocalPlayer:GetAttribute("HotbarTool") == "Item"
+        task.wait(0.02)
     end
+    local held = LocalPlayer:GetAttribute("HotbarItem")
+    if LocalPlayer:GetAttribute("HotbarTool") == "Item" and held then
+        slotItemCache[BP.slot] = held
+        return held
+    end
+    return nil
+end
 
-    local function getPlaceItemId()
-        if slotItemCache[BP.slot] then return slotItemCache[BP.slot] end
-        Input.tapKey(Input.slotKeyCode(BP.slot))
-        local t0 = os.clock()
-        while alive and os.clock() - t0 < 0.25 do
-            if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then
-                break
+local function punchKey()
+    local name = LocalPlayer:GetAttribute("Set_punchKey")
+    if typeof(name) ~= "string" then name = "F" end
+    local ok, kc = pcall(function() return Enum.KeyCode[name] end)
+    return (ok and kc) or Enum.KeyCode.F
+end
+
+local function useAttrMode(why)
+    if keyMode == "ATTR" then return end
+    sendKey(false, punchKey())
+    keyMode = "ATTR"
+    refreshBPInfo()
+    if punching then LocalPlayer:SetAttribute("KeyPunchHeld", true) end
+    bpStatus(why)
+end
+
+local function punchSet(on)
+    if on == punching then return end
+    punching = on
+    if keyMode == "ATTR" then
+        LocalPlayer:SetAttribute("KeyPunchHeld", on)
+        return
+    end
+    if not sendKey(on, punchKey()) then
+        useAttrMode("Tombol virtual gagal, pakai atribut KeyPunchHeld")
+        LocalPlayer:SetAttribute("KeyPunchHeld", on)
+        return
+    end
+    if on then
+        task.delay(0.45, function()
+            if alive and punching and keyMode == "VIM"
+                and LocalPlayer:GetAttribute("KeyPunchHeld") ~= true then
+                useAttrMode("Tombol virtual tidak terbaca, pindah ke KeyPunchHeld")
             end
-            task.wait(0.02)
-        end
-        local held = LocalPlayer:GetAttribute("HotbarItem")
-        if LocalPlayer:GetAttribute("HotbarTool") == "Item" and held then
-            slotItemCache[BP.slot] = held
-            return held
-        end
-        return nil
+        end)
     end
+end
 
-    local function punchKey()
-        local name = LocalPlayer:GetAttribute("Set_punchKey")
-        if typeof(name) ~= "string" then name = "F" end
-        local ok, kc = pcall(function() return Enum.KeyCode[name] end)
-        return (ok and kc) or Enum.KeyCode.F
+local function syncLayerFromHotbar()
+    local id = slotItemCache[BP.slot] or LocalPlayer:GetAttribute("HotbarItem")
+    if id and BlockConfig and BlockConfig.ById and BlockConfig.ById[id] then
+        activeLayerIsBack = (BlockConfig.ById[id].Layer == "Back")
     end
+end
 
-    local function useAttrMode(why)
-        if Shared.keyMode == "ATTR" then return end
-        Input.sendKey(false, punchKey())
-        Shared.keyMode = "ATTR"
-        Shared.refreshBPInfo()
-        if punching then LocalPlayer:SetAttribute("KeyPunchHeld", true) end
-        Shared.bpStatus(why)
+local function hitInterval()
+    local malady = tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1
+    local buff = tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1
+    return math.max(0.06, 0.20 * malady * buff + 0.005)
+end
+
+local function isProtectedBlock(blk)
+    if not blk or blk == false then return false end
+    if blk == "Bedrock" then return true end
+    local def = BlockConfig and BlockConfig.ById and BlockConfig.ById[blk]
+    if def and def.Lock then return true end
+    return false
+end
+
+local function frontBlock(gx, gy)
+    if not WorldGrid then return nil end
+    local ok, v = pcall(WorldGrid.get, gx, gy, activeLayerIsBack)
+    if not ok then return nil end
+    return v or false
+end
+
+local function frontCells()
+    if not BlockConfig then return nil end
+    if not anchorLocked or not lockedCx or not lockedCy then
+        if not lockAnchorNow() then return nil end
     end
-
-    local function punchSet(on)
-        if on == punching then return end
-        punching = on
-        if Shared.keyMode == "ATTR" then
-            LocalPlayer:SetAttribute("KeyPunchHeld", on)
-            return
-        end
-        if not Input.sendKey(on, punchKey()) then
-            useAttrMode("Tombol virtual gagal, pakai atribut KeyPunchHeld")
-            LocalPlayer:SetAttribute("KeyPunchHeld", on)
-            return
-        end
-        if on then
-            task.delay(0.45, function()
-                if alive and punching and Shared.keyMode == "VIM"
-                    and LocalPlayer:GetAttribute("KeyPunchHeld") ~= true then
-                    useAttrMode("Tombol virtual tidak terbaca, pindah ke KeyPunchHeld")
-                end
-            end)
-        end
-    end
-
-    local function syncLayerFromHotbar()
-        local id = slotItemCache[BP.slot] or LocalPlayer:GetAttribute("HotbarItem")
-        if id and BlockConfig and BlockConfig.ById and BlockConfig.ById[id] then
-            Shared.activeLayerIsBack = (BlockConfig.ById[id].Layer == "Back")
+    local cells = {}
+    for d = 1, BP.width do
+        local gx = lockedCx + lockedDir * d
+        if BlockConfig.InBounds(gx, lockedCy) then
+            local fg = WorldGrid and WorldGrid.get(gx, lockedCy, false)
+            if isProtectedBlock(fg) then break end
+            table.insert(cells, { x = gx, y = lockedCy })
         end
     end
+    return cells
+end
 
-    local function hitInterval()
-        local malady = tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1
-        local buff = tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1
-        return math.max(0.06, 0.20 * malady * buff + 0.005)
+local function cellScreenPos(gx, gy)
+    local cam = Workspace.CurrentCamera
+    if not (cam and BlockConfig) then return nil end
+    local w = BlockConfig.CellToWorld(gx, gy)
+    local v, onScreen = cam:WorldToViewportPoint(Vector3.new(w.X, w.Y, BlockConfig.PlaneZ or w.Z))
+    if not onScreen then return nil end
+    return Vector2.new(v.X, v.Y)
+end
+
+local function cellUnderMouse()
+    local cam = Workspace.CurrentCamera
+    if not (cam and BlockConfig) then return nil end
+    local m = UserInputService:GetMouseLocation()
+    local ray = cam:ViewportPointToRay(m.X, m.Y)
+    if math.abs(ray.Direction.Z) < 1e-4 then return nil end
+    local t = ((BlockConfig.PlaneZ or 0) - ray.Origin.Z) / ray.Direction.Z
+    if t < 0 then return nil end
+    local p = ray.Origin + ray.Direction * t
+    return BlockConfig.WorldToCell(p.X, p.Y)
+end
+
+local aimOffset = Vector2.new(0, 0)
+local function aimAt(gx, gy)
+    for _ = 1, 3 do
+        local sp = cellScreenPos(gx, gy)
+        if not sp then return false, "tile depan di luar layar" end
+        local target = sp + aimOffset
+        if not moveMouse(target.X, target.Y) then return false, "mouse virtual tidak bisa digerakkan" end
+        task.wait(0.03)
+        local cx, cy = cellUnderMouse()
+        if cx == gx and cy == gy then return true, target end
+        local actual = UserInputService:GetMouseLocation()
+        local diff = target - actual
+        if diff.Magnitude > 150 then return false, "kursor tidak mengikuti mouse virtual" end
+        aimOffset = diff
     end
+    return false, "kursor tidak mengarah ke tile depan"
+end
 
-    local function isProtectedBlock(blk)
-        if not blk or blk == false then return false end
-        if blk == "Bedrock" then return true end
-        local def = BlockConfig and BlockConfig.ById and BlockConfig.ById[blk]
-        if def and def.Lock then return true end
-        return false
+local placing, placeCell, placeStart, placePhaseStart, placeX, placeY = false, nil, 0, 0, 0, 0
+local slotChosen = false
+local clickBreaking, breakCell, breakClickX, breakClickY = false, nil, 0, 0
+local lastDirectHit, lastDirectPlace = 0, 0
+local autoStage, breakStallStart = 1, 0
+local bpPhase, lastOccs, lastAction = nil, nil, nil
+
+local function stopPlacing()
+    if placing then
+        sendMouseRaw(false, placeX, placeY)
+        placing = false
+        placeCell = nil
     end
+end
 
-    local function frontBlock(gx, gy)
-        if not WorldGrid then return nil end
-        local ok, v = pcall(WorldGrid.get, gx, gy, Shared.activeLayerIsBack)
-        if not ok then return nil end
-        return v or false
+local function stopClickBreak()
+    if clickBreaking then
+        sendMouseRaw(false, breakClickX, breakClickY)
+        clickBreaking = false
+        breakCell = nil
     end
+end
 
-    local function frontCells()
-        if not BlockConfig then return nil end
-        if not Shared.anchorLocked or not Shared.lockedCx or not Shared.lockedCy then
-            if not lockAnchorNow() then return nil end
-        end
-        local cells = {}
-        for d = 1, BP.width do
-            local gx = Shared.lockedCx + Shared.lockedDir * d
-            if BlockConfig.InBounds(gx, Shared.lockedCy) then
-                local fg = WorldGrid and WorldGrid.get(gx, Shared.lockedCy, false)
-                if isProtectedBlock(fg) then break end
-                table.insert(cells, { x = gx, y = Shared.lockedCy })
-            end
-        end
-        return cells
-    end
+local function bpReleaseAll()
+    punchSet(false)
+    stopPlacing()
+    stopClickBreak()
+    slotChosen = false
+    autoStage = 1
+    breakStallStart = 0
+    placePhaseStart = 0
+    bpPhase = nil
+    lastOccs = nil
+    lastAction = nil
+end
 
-    local function cellScreenPos(gx, gy)
-        local cam = Workspace.CurrentCamera
-        if not (cam and BlockConfig) then return nil end
-        local w = BlockConfig.CellToWorld(gx, gy)
-        local v, onScreen = cam:WorldToViewportPoint(Vector3.new(w.X, w.Y, BlockConfig.PlaneZ or w.Z))
-        if not onScreen then return nil end
-        return Vector2.new(v.X, v.Y)
-    end
-
-    local function cellUnderMouse()
-        local cam = Workspace.CurrentCamera
-        if not (cam and BlockConfig) then return nil end
-        local m = UserInputService:GetMouseLocation()
-        local ray = cam:ViewportPointToRay(m.X, m.Y)
-        if math.abs(ray.Direction.Z) < 1e-4 then return nil end
-        local t = ((BlockConfig.PlaneZ or 0) - ray.Origin.Z) / ray.Direction.Z
-        if t < 0 then return nil end
-        local p = ray.Origin + ray.Direction * t
-        return BlockConfig.WorldToCell(p.X, p.Y)
-    end
-
-    local function aimAt(gx, gy)
-        for _ = 1, 3 do
-            local sp = cellScreenPos(gx, gy)
-            if not sp then return false, "tile depan di luar layar" end
-            local target = sp + aimOffset
-            if not Input.moveMouse(target.X, target.Y) then return false, "mouse virtual tidak bisa digerakkan" end
-            task.wait(0.03)
-            local cx, cy = cellUnderMouse()
-            if cx == gx and cy == gy then return true, target end
-            local actual = UserInputService:GetMouseLocation()
-            local diff = target - actual
-            if diff.Magnitude > 150 then return false, "kursor tidak mengikuti mouse virtual" end
-            aimOffset = diff
-        end
-        return false, "kursor tidak mengarah ke tile depan"
-    end
-
-    local function stopPlacing()
-        if placing then
-            Input.sendMouseRaw(false, placeX, placeY)
-            placing = false
-            placeCell = nil
-        end
-    end
-
-    local function stopClickBreak()
-        if clickBreaking then
-            Input.sendMouseRaw(false, breakClickX, breakClickY)
-            clickBreaking = false
-            breakCell = nil
-        end
-    end
-
-    local function bpReleaseAll()
-        punchSet(false)
-        stopPlacing()
-        stopClickBreak()
-        slotChosen = false
-        autoStage = 1
-        breakStallStart = 0
-        placePhaseStart = 0
-        bpPhase = nil
-        lastOccs = nil
-        lastAction = nil
-    end
-
-    local function placeStepMouse(c)
-        if not slotChosen then
-            if ensureBlockSlot() then
-                Shared.bpStatus("Slot " .. BP.slot .. " dipilih")
-            else
-                Shared.bpStatus("Gagal pilih slot " .. BP.slot .. ". Cek isi hotbar.")
-            end
-            slotChosen = true
-            return
-        end
-        if placing and placeCell and (placeCell.x ~= c.x or placeCell.y ~= c.y) then
-            stopPlacing()
-            return
-        end
-        if not placing then
-            local ok, info = aimAt(c.x, c.y)
-            if not ok then
-                Shared.bpStatus("Taruh: " .. tostring(info))
-                task.wait(0.35)
-                return
-            end
-            placeX, placeY = info.X, info.Y
-            Input.sendMouseRaw(true, placeX, placeY)
-            placing = true
-            placeCell = c
-            placeStart = os.clock()
-            Shared.bpStatus("Menaruh blok...")
-            return
-        end
-        if os.clock() - placeStart > 1.8 then
-            stopPlacing()
-            slotChosen = false
-            Shared.bpStatus("Taruh timeout (cek stok blok / jarak karakter)")
-            task.wait(0.25)
-        end
-    end
-
-    local function clickBreakStep(c)
-        if clickBreaking and breakCell and (breakCell.x ~= c.x or breakCell.y ~= c.y) then
-            stopClickBreak()
-            return
-        end
-        if not clickBreaking then
-            local ok, info = aimAt(c.x, c.y)
-            if not ok then
-                Shared.bpStatus("Pecah (Klik): " .. tostring(info))
-                task.wait(0.3)
-                return
-            end
-            breakClickX, breakClickY = info.X, info.Y
-            Input.sendMouseRaw(true, breakClickX, breakClickY)
-            clickBreaking = true
-            breakCell = c
-            Shared.bpStatus("Memecah (Klik Slot 1): " .. Shared.bpFrontText)
-        end
-    end
-
-    local function bpStep()
-        syncLayerFromHotbar()
-        local cells = frontCells()
-        if not cells then
-            Shared.bpStatus("Karakter atau modul game belum siap")
-            bpReleaseAll()
-            return
-        end
-        if #cells == 0 then
-            Shared.bpStatus("Tidak ada tile bebas di depan (terhalang batas / Lock)")
-            bpReleaseAll()
-            return
-        end
-
-        local occs, texts, anyOcc, allOcc = {}, {}, false, true
-        for i, c in ipairs(cells) do
-            local blk = frontBlock(c.x, c.y)
-            if blk == nil then
-                Shared.bpStatus("Tile target tidak terbaca (WorldGrid)")
-                bpReleaseAll()
-                return
-            end
-            if blk ~= false then
-                occs[i] = true
-                anyOcc = true
-                texts[i] = tostring(blk)
-            else
-                occs[i] = false
-                allOcc = false
-                texts[i] = "kosong"
-            end
-        end
-        Shared.bpFrontText = table.concat(texts, ", ")
-        Shared.refreshBPInfo()
-
-        local brokeSomething = false
-        if lastOccs then
-            for i = 1, #occs do
-                local before = lastOccs[i]
-                if before ~= nil and before ~= occs[i] then
-                    if before == true and lastAction == "break" then
-                        bpStats.broken += 1
-                        brokeSomething = true
-                        Shared.updateBPStats()
-                    elseif before == false and lastAction == "place" then
-                        bpStats.placed += 1
-                        Shared.updateBPStats()
-                    end
-                end
-            end
-        end
-        if brokeSomething then breakStallStart = os.clock() end
-
-        local movedAway = not isPlayerAtAnchor()
-        local effectiveMode = (movedAway and "TURBO") or BP.mode
-
-        if BP.autoBreak and not BP.autoPlace then
-            bpPhase = "break"
-        elseif BP.autoPlace and not BP.autoBreak then
-            bpPhase = "place"
+local function placeStepMouse(c)
+    if not slotChosen then
+        if ensureBlockSlot() then
+            bpStatus("Slot " .. BP.slot .. " dipilih")
         else
-            if bpPhase == nil then
-                bpPhase = anyOcc and "break" or "place"
-            elseif bpPhase == "break" and not anyOcc then
-                bpPhase = "place"
-                placePhaseStart = os.clock()
-            elseif bpPhase == "place" and allOcc then
-                bpPhase = "break"
-                breakStallStart = os.clock()
-            elseif bpPhase == "place" and anyOcc and placePhaseStart > 0
-                and (os.clock() - placePhaseStart) > (effectiveMode == "TURBO" and 0.8 or 2.0) then
-                bpPhase = "break"
-                breakStallStart = os.clock()
+            bpStatus("Gagal pilih slot " .. BP.slot .. ". Cek isi hotbar.")
+        end
+        slotChosen = true
+        return
+    end
+    if placing and placeCell and (placeCell.x ~= c.x or placeCell.y ~= c.y) then
+        stopPlacing()
+        return
+    end
+    if not placing then
+        local ok, info = aimAt(c.x, c.y)
+        if not ok then
+            bpStatus("Taruh: " .. tostring(info))
+            task.wait(0.35)
+            return
+        end
+        placeX, placeY = info.X, info.Y
+        sendMouseRaw(true, placeX, placeY)
+        placing = true
+        placeCell = c
+        placeStart = os.clock()
+        bpStatus("Menaruh blok...")
+        return
+    end
+    if os.clock() - placeStart > 1.8 then
+        stopPlacing()
+        slotChosen = false
+        bpStatus("Taruh timeout (cek stok blok / jarak karakter)")
+        task.wait(0.25)
+    end
+end
+
+local function clickBreakStep(c)
+    if clickBreaking and breakCell and (breakCell.x ~= c.x or breakCell.y ~= c.y) then
+        stopClickBreak()
+        return
+    end
+    if not clickBreaking then
+        local ok, info = aimAt(c.x, c.y)
+        if not ok then
+            bpStatus("Pecah (Klik): " .. tostring(info))
+            task.wait(0.3)
+            return
+        end
+        breakClickX, breakClickY = info.X, info.Y
+        sendMouseRaw(true, breakClickX, breakClickY)
+        clickBreaking = true
+        breakCell = c
+        bpStatus("Memecah (Klik Slot 1): " .. bpFrontText)
+    end
+end
+
+local function bpStep()
+    syncLayerFromHotbar()
+    local cells = frontCells()
+    if not cells then
+        bpStatus("Karakter atau modul game belum siap")
+        bpReleaseAll()
+        return
+    end
+    if #cells == 0 then
+        bpStatus("Tidak ada tile bebas di depan (terhalang batas / Lock)")
+        bpReleaseAll()
+        return
+    end
+
+    local occs, texts, anyOcc, allOcc = {}, {}, false, true
+    for i, c in ipairs(cells) do
+        local blk = frontBlock(c.x, c.y)
+        if blk == nil then
+            bpStatus("Tile target tidak terbaca (WorldGrid)")
+            bpReleaseAll()
+            return
+        end
+        if blk ~= false then
+            occs[i] = true
+            anyOcc = true
+            texts[i] = tostring(blk)
+        else
+            occs[i] = false
+            allOcc = false
+            texts[i] = "kosong"
+        end
+    end
+    bpFrontText = table.concat(texts, ", ")
+    refreshBPInfo()
+
+    local brokeSomething = false
+    if lastOccs then
+        for i = 1, #occs do
+            local before = lastOccs[i]
+            if before ~= nil and before ~= occs[i] then
+                if before == true and lastAction == "break" then
+                    bpStats.broken += 1
+                    brokeSomething = true
+                    updateBPStats()
+                elseif before == false and lastAction == "place" then
+                    bpStats.placed += 1
+                    updateBPStats()
+                end
             end
         end
+    end
+    if brokeSomething then breakStallStart = os.clock() end
 
-        local now = os.clock()
-        if bpPhase == "break" then
-            stopPlacing()
-            slotChosen = false
-            placePhaseStart = 0
-            if anyOcc then
-                if breakStallStart == 0 then breakStallStart = now end
-                local target = nil
-                for i, c in ipairs(cells) do
-                    if occs[i] then target = c break end
+    local movedAway = not isPlayerAtAnchor()
+    local effectiveMode = (movedAway and "TURBO") or BP.mode
+
+    if BP.autoBreak and not BP.autoPlace then
+        bpPhase = "break"
+    elseif BP.autoPlace and not BP.autoBreak then
+        bpPhase = "place"
+    else
+        if bpPhase == nil then
+            bpPhase = anyOcc and "break" or "place"
+        elseif bpPhase == "break" and not anyOcc then
+            bpPhase = "place"
+            placePhaseStart = os.clock()
+        elseif bpPhase == "place" and allOcc then
+            bpPhase = "break"
+            breakStallStart = os.clock()
+        elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > (effectiveMode == "TURBO" and 0.8 or 2.0) then
+            bpPhase = "break"
+            breakStallStart = os.clock()
+        end
+    end
+
+    local now = os.clock()
+    if bpPhase == "break" then
+        stopPlacing()
+        slotChosen = false
+        placePhaseStart = 0
+        if anyOcc then
+            if breakStallStart == 0 then breakStallStart = now end
+            local target = nil
+            for i, c in ipairs(cells) do
+                if occs[i] then target = c break end
+            end
+
+            lastAction = "break"
+            if effectiveMode == "TURBO" then
+                punchSet(false)
+                stopClickBreak()
+                if not BlockAction then bpStatus("BlockAction remote tidak ditemukan") return end
+                if target and (now - lastDirectHit) >= hitInterval() then
+                    lastDirectHit = now
+                    BlockAction:FireServer("Hit", target.x, target.y)
+                    bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ") .. bpFrontText)
                 end
-
-                lastAction = "break"
-                if effectiveMode == "TURBO" then
+            elseif effectiveMode == "CLICK" then
+                punchSet(false)
+                ensurePunchTool()
+                if target then clickBreakStep(target) end
+            else
+                local stalled = now - breakStallStart
+                if autoStage == 1 and stalled > 2.2 then
+                    autoStage = 2
+                    breakStallStart = now
+                    bpStatus("KeyPunch macet, coba Klik Kiri Slot 1...")
+                elseif autoStage == 2 and stalled > 2.2 then
+                    autoStage = 3
+                    breakStallStart = now
+                    bpStatus("Klik Kiri macet, pindah ke Direct Hit...")
+                end
+                if autoStage == 3 then
                     punchSet(false)
                     stopClickBreak()
-                    if not BlockAction then Shared.bpStatus("BlockAction remote tidak ditemukan") return end
-                    if target and (now - lastDirectHit) >= hitInterval() then
+                    if target and BlockAction and (now - lastDirectHit) >= hitInterval() then
                         lastDirectHit = now
                         BlockAction:FireServer("Hit", target.x, target.y)
-                        Shared.bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ") .. Shared.bpFrontText)
+                        bpStatus("Memecah (Direct Hit): " .. bpFrontText)
                     end
-                elseif effectiveMode == "CLICK" then
+                elseif autoStage == 2 then
                     punchSet(false)
                     ensurePunchTool()
                     if target then clickBreakStep(target) end
                 else
-                    local stalled = now - breakStallStart
-                    if autoStage == 1 and stalled > 2.2 then
-                        autoStage = 2
-                        breakStallStart = now
-                        Shared.bpStatus("KeyPunch macet, coba Klik Kiri Slot 1...")
-                    elseif autoStage == 2 and stalled > 2.2 then
-                        autoStage = 3
-                        breakStallStart = now
-                        Shared.bpStatus("Klik Kiri macet, pindah ke Direct Hit...")
-                    end
-                    if autoStage == 3 then
-                        punchSet(false)
-                        stopClickBreak()
-                        if target and BlockAction and (now - lastDirectHit) >= hitInterval() then
-                            lastDirectHit = now
-                            BlockAction:FireServer("Hit", target.x, target.y)
-                            Shared.bpStatus("Memecah (Direct Hit): " .. Shared.bpFrontText)
-                        end
-                    elseif autoStage == 2 then
-                        punchSet(false)
-                        ensurePunchTool()
-                        if target then clickBreakStep(target) end
-                    else
-                        stopClickBreak()
-                        punchSet(true)
-                        Shared.bpStatus("Memecah (KeyPunch): " .. Shared.bpFrontText)
-                    end
+                    stopClickBreak()
+                    punchSet(true)
+                    bpStatus("Memecah (KeyPunch): " .. bpFrontText)
                 end
-            else
-                punchSet(false)
-                stopClickBreak()
-                breakStallStart = 0
-                lastAction = nil
-                Shared.bpStatus("Semua tile target kosong, menunggu...")
             end
         else
             punchSet(false)
             stopClickBreak()
             breakStallStart = 0
-            if placePhaseStart == 0 then placePhaseStart = now end
-
-            local target = nil
-            for i = #cells, 1, -1 do
-                if not occs[i] then target = cells[i] break end
-            end
-
-            if target then
-                lastAction = "place"
-                if effectiveMode == "TURBO" then
-                    if not BlockAction then Shared.bpStatus("BlockAction remote tidak ditemukan") return end
-                    local itemId = getPlaceItemId()
-                    if not itemId then
-                        Shared.bpStatus("Slot " .. BP.slot .. " kosong / stok blok habis")
-                        task.wait(0.25)
-                        return
-                    end
-                    local def = BlockConfig and BlockConfig.ById and BlockConfig.ById[itemId]
-                    if def and def.Usable and not def.SprayHours and not def.Bait then
-                        Shared.bpStatus("Item di slot " .. BP.slot .. " bukan blok")
-                        task.wait(0.25)
-                        return
-                    end
-                    if (now - lastDirectPlace) >= 0.125 then
-                        lastDirectPlace = now
-                        BlockAction:FireServer("Place", target.x, target.y, itemId)
-                        Shared.bpStatus((movedAway and "Jarak Jauh Place: " or "Turbo Place: ") .. tostring(itemId))
-                    end
-                else
-                    placeStepMouse(target)
-                end
-            else
-                stopPlacing()
-                lastAction = nil
-                Shared.bpStatus("Semua tile target sudah terisi")
-            end
+            lastAction = nil
+            bpStatus("Semua tile target kosong, menunggu...")
         end
-
-        lastOccs = occs
-    end
-
-    task.spawn(function()
-        while alive do
-            if BP.autoBreak or BP.autoPlace then
-                RunService.Heartbeat:Wait()
-                local ok, err = pcall(bpStep)
-                if not ok then
-                    bpReleaseAll()
-                    Shared.bpStatus("Error: " .. tostring(err))
-                    task.wait(0.5)
-                end
-            else
-                if Shared.anchorLocked then unlockAnchor() end
-                if punching or placing or clickBreaking or lastOccs ~= nil then
-                    bpReleaseAll()
-                    Shared.bpStatus("Dimatikan")
-                end
-                task.wait(0.1)
-            end
-        end
-    end)
-
-    Shared.ensureWrenchTool = ensureWrenchTool
-    Shared.aimAt = aimAt
-    function Shared.setSlot(n)
-        BP.slot = math.clamp(n, 2, 9)
-        slotChosen = false
-        if Shared.slotLabel then Shared.slotLabel.Text = tostring(BP.slot) end
-    end
-    function Shared.setWidth(n)
-        local maxW = 2
-        if BlockConfig and type(BlockConfig.ActionRange) == "number" then
-            maxW = math.clamp(BlockConfig.ActionRange, 1, 2)
-        end
-        BP.width = math.clamp(n, 1, maxW)
-        lastOccs = nil
-        if Shared.widthLabel then Shared.widthLabel.Text = BP.width .. " tile" end
-    end
-    function Shared.bpOnBreakToggle(on)
-        if on then
-            autoStage = 1
-            breakStallStart = 0
-            if not Shared.anchorLocked then lockAnchorNow() end
-        elseif not BP.autoPlace then
-            unlockAnchor()
-        end
-    end
-    function Shared.bpOnPlaceToggle(on)
-        if on then
-            slotChosen = false
-            placePhaseStart = 0
-            if not Shared.anchorLocked then lockAnchorNow() end
-        elseif not BP.autoBreak then
-            unlockAnchor()
-        end
-    end
-    function Shared.bpToggleDir()
-        if Shared.anchorLocked then
-            Shared.lockedDir = (Shared.lockedDir == 1) and -1 or 1
-            Shared.manualDir = Shared.lockedDir
-            bpReleaseAll()
-        else
-            if Shared.manualDir == nil then Shared.manualDir = 1
-            elseif Shared.manualDir == 1 then Shared.manualDir = -1
-            else Shared.manualDir = nil end
-            Shared.lockedDir = Shared.manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
-        end
-        Shared.refreshDirBtn()
-        Shared.refreshBPInfo()
-    end
-    function Shared.bpReLock()
-        lockAnchorNow()
-        bpReleaseAll()
-        Shared.bpStatus("Posisi baru dikunci di sekitar karakter")
-    end
-    function Shared.bpCycleMode()
-        if BP.mode == "TURBO" then BP.mode = "LEGIT"
-        elseif BP.mode == "LEGIT" then BP.mode = "CLICK"
-        else BP.mode = "TURBO" end
-        autoStage = 1
-        breakStallStart = 0
+    else
         punchSet(false)
-        stopPlacing()
         stopClickBreak()
+        breakStallStart = 0
+        if placePhaseStart == 0 then placePhaseStart = now end
+
+        local target = nil
+        for i = #cells, 1, -1 do
+            if not occs[i] then target = cells[i] break end
+        end
+
+        if target then
+            lastAction = "place"
+            if effectiveMode == "TURBO" then
+                if not BlockAction then bpStatus("BlockAction remote tidak ditemukan") return end
+                local itemId = getPlaceItemId()
+                if not itemId then
+                    bpStatus("Slot " .. BP.slot .. " kosong / stok blok habis")
+                    task.wait(0.25)
+                    return
+                end
+                local def = BlockConfig and BlockConfig.ById and BlockConfig.ById[itemId]
+                if def and def.Usable and not def.SprayHours and not def.Bait then
+                    bpStatus("Item di slot " .. BP.slot .. " bukan blok")
+                    task.wait(0.25)
+                    return
+                end
+                if (now - lastDirectPlace) >= 0.125 then
+                    lastDirectPlace = now
+                    BlockAction:FireServer("Place", target.x, target.y, itemId)
+                    bpStatus((movedAway and "Jarak Jauh Place: " or "Turbo Place: ") .. tostring(itemId))
+                end
+            else
+                placeStepMouse(target)
+            end
+        else
+            stopPlacing()
+            lastAction = nil
+            bpStatus("Semua tile target sudah terisi")
+        end
     end
 
-    table.insert(CleanupList, function()
-        unlockAnchor()
-        pcall(bpReleaseAll)
-    end)
+    lastOccs = occs
 end
+
+task.spawn(function()
+    while alive do
+        if BP.autoBreak or BP.autoPlace then
+            RunService.Heartbeat:Wait()
+            local ok, err = pcall(bpStep)
+            if not ok then
+                bpReleaseAll()
+                bpStatus("Error: " .. tostring(err))
+                task.wait(0.5)
+            end
+        else
+            if anchorLocked then unlockAnchor() end
+            if punching or placing or clickBreaking or lastOccs ~= nil then
+                bpReleaseAll()
+                bpStatus("Dimatikan")
+            end
+            task.wait(0.1)
+        end
+    end
+end)
 
 ------------------------------------------------------------
 -- 5. ENGINE B: AUTO FISH (v2.9 + SILENT INSTANT LAND)
 ------------------------------------------------------------
-do
-    local FishingAction = GameMods.FishingAction
-    local PERFECT = GameMods.PERFECT
-    local ACCEL = GameMods.ACCEL
-    local LATENCY = GameMods.LATENCY
+local fishDown = false
+local fishHeldPos = nil
 
-    local fishDown = false
-    local fishHeldPos = nil
-
-    local function fishMouseDown(pos)
-        fishHeldPos = pos or Input.screenCenter()
-        if Input.sendMouseRaw(true, fishHeldPos.X, fishHeldPos.Y, false) then
-            fishDown = true
-            return true
-        end
-        return false
-    end
-
-    local function fishMouseUp()
-        local p = fishHeldPos or Input.screenCenter()
-        Input.sendMouseRaw(false, p.X, p.Y, false)
-        fishDown = false
-    end
-
-    local lastClickPos, lastClickTime, recastPos = nil, 0, nil
-    track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-        if gameProcessed then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-        if os.clock() - Input.lastScriptMouseClock < 0.35 then return end
-        lastClickPos = UserInputService:GetMouseLocation()
-        lastClickTime = os.clock()
-    end))
-
-    local castJob, castFill = nil, nil
-    local avgDt = 1 / 60
-    local lastPerfectTime, failCount = 0, 0
-    local awaitingCastSince = nil
-
-    local function findCastFill()
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        local bb = pg and pg:FindFirstChild("CastMeter")
-        if not bb then return nil end
-        for _, d in ipairs(bb:GetDescendants()) do
-            if d:IsA("Frame") and d.AnchorPoint.X == 0 and d.AnchorPoint.Y == 1 then
-                return d
-            end
-        end
-        return nil
-    end
-
-    local function endCastJob(msg)
-        castJob = nil
-        if msg then Shared.fishStatus(msg) end
-    end
-
-    local function startCastJob()
-        if castJob then return end
-        local now = os.clock()
-        local holding = fishDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-        local delayPress = Fish.instantCatch and 0.02 or (0.15 + math.random() * 0.2)
-        castJob = {
-            start = now,
-            pressed = holding,
-            pressAt = now + delayPress,
-            pressTime = holding and now or nil,
-            prev = 0,
-            lastP = 0,
-            sawPower = false,
-            sawCharge = false,
-            chargeStart = nil,
-            tries = 0,
-        }
-        Shared.fishStatus(holding and "Lempar: meter jalan, menunggu puncak..." or "Lempar: bersiap menekan klik...")
-    end
-
-    local function doRecast(pos)
-        if not fishMouseDown(pos) then
-            Shared.fishStatus("GAGAL: executor tidak bisa simulasi klik")
-            return false
-        end
-        local t = os.clock()
-        while alive and not castJob and os.clock() - t < 0.45 do
-            task.wait()
-        end
-        if not castJob and fishDown then
-            fishMouseUp()
-        end
+local function fishMouseDown(pos)
+    fishHeldPos = pos or screenCenter()
+    if sendMouseRaw(true, fishHeldPos.X, fishHeldPos.Y, false) then
+        fishDown = true
         return true
     end
-
-    track(RunService.RenderStepped:Connect(function(dt)
-        if not alive then return end
-        avgDt = avgDt + (math.min(dt, 0.1) - avgDt) * 0.1
-
-        local job = castJob
-        if not job then return end
-        local now = os.clock()
-
-        if not Fish.autoCast then
-            if fishDown then fishMouseUp() end
-            endCastJob("Auto Lempar dimatikan")
-            return
-        end
-
-        if now - job.start > 12 then
-            if fishDown then fishMouseUp() end
-            endCastJob("Lempar: waktu habis")
-            return
-        end
-
-        if not job.pressed then
-            if now < job.pressAt then return end
-            if not fishMouseDown() then
-                endCastJob("GAGAL: executor tidak bisa simulasi klik")
-                return
-            end
-            job.pressed = true
-            job.pressTime = now
-            Shared.fishStatus("Lempar: menahan klik, meter naik...")
-            return
-        end
-
-        if not (castFill and castFill.Parent) then
-            castFill = findCastFill()
-        end
-
-        local charging = LocalPlayer:GetAttribute("CastCharge")
-        if charging then
-            job.sawCharge = true
-            if not job.chargeStart then job.chargeStart = now end
-        end
-
-        local p, ready
-        if castFill then
-            p = castFill.Size.Y.Scale
-            if p > 0.001 then job.sawPower = true end
-            ready = job.sawPower
-        elseif job.chargeStart then
-            local x = ((now - job.chargeStart) * 1.1) % 2
-            p = (x <= 1) and x or (2 - x)
-            ready = true
-        else
-            p, ready = 0, false
-        end
-
-        if job.sawCharge and not charging then
-            if fishDown then fishMouseUp() end
-            endCastJob(string.format("Lemparan selesai di luar script (power %.2f)", job.lastP))
-            return
-        end
-
-        if (not job.sawPower) and (not job.sawCharge) and now - job.pressTime > 1.5 then
-            if fishDown then fishMouseUp() end
-            job.tries += 1
-            if job.tries >= 3 then
-                endCastJob("GAGAL: klik dari script tidak terbaca game (3x)")
-                return
-            end
-            if Input.mode == "EXEC" then
-                Input.mode = nil
-            elseif mouse1press then
-                Input.mode = "EXEC"
-            end
-            job.pressed = false
-            job.pressAt = now + 0.3
-            Shared.fishStatus("Klik tidak terbaca, ganti metode input...")
-            return
-        end
-
-        local rising = p > job.prev
-        job.prev = p
-        job.lastP = p
-        if not ready then return end
-
-        local lead = 1.1 * (2 * avgDt + 0.02)
-        local shouldRelease
-        if rising then
-            shouldRelease = p >= math.max(PERFECT + 0.02, math.min(0.97, 1 - lead))
-        else
-            shouldRelease = p >= PERFECT + lead + 0.01
-        end
-        if not shouldRelease then return end
-
-        fishMouseUp()
-        castJob = nil
-        local releasedAt = now
-        Shared.fishStatus(string.format("Lempar: dilepas di power %.2f, menunggu...", p))
-        task.delay(1.2, function()
-            if not alive then return end
-            if LocalPlayer:GetAttribute("FishState") == "fight" then return end
-            if lastPerfectTime >= releasedAt then
-                Shared.fishStatus(string.format("Lempar PERFECT (%.2f). Menunggu ikan...", p))
-            else
-                Shared.fishStatus(string.format("Lempar biasa (%.2f). Menunggu ikan...", p))
-            end
-        end)
-    end))
-
-    track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
-        local req = LocalPlayer:GetAttribute("CastRequest")
-        if typeof(req) ~= "string" then return end
-        local now = os.clock()
-        failCount = 0
-        awaitingCastSince = nil
-        fishStats.casts += 1
-        Shared.updateFishStats()
-
-        if lastClickPos and now - lastClickTime < 2.5 then
-            recastPos = lastClickPos
-        end
-        if Fish.autoCast then
-            startCastJob()
-        end
-    end))
-
-    track(LocalPlayer:GetAttributeChangedSignal("CastPerfect"):Connect(function()
-        lastPerfectTime = os.clock()
-        fishStats.perfect += 1
-        Shared.updateFishStats()
-    end))
-
-    local function findMinigame()
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        local gui = pg and pg:FindFirstChild("FishingMinigame")
-        if not gui then return nil end
-
-        local panel
-        for _, c in ipairs(gui:GetChildren()) do
-            if c:IsA("Frame") then panel = c break end
-        end
-        if not panel then return nil end
-
-        local inner
-        for _, c in ipairs(panel:GetChildren()) do
-            if c:IsA("Frame") then inner = c break end
-        end
-        if not inner then return nil end
-
-        local track_, label, progFill
-        for _, c in ipairs(inner:GetChildren()) do
-            if c:IsA("Frame") and c.Size.Y.Offset == 34 and not track_ then
-                track_ = c
-            elseif c:IsA("Frame") and c.Size.Y.Offset == 6 and not progFill then
-                for _, sub in ipairs(c:GetChildren()) do
-                    if sub:IsA("Frame") and sub.Size.Y.Scale == 1 then
-                        progFill = sub
-                        break
-                    end
-                end
-            elseif c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not label then
-                label = c
-            end
-        end
-        if not track_ then return nil end
-
-        local bar, marker
-        for _, c in ipairs(track_:GetChildren()) do
-            if c:IsA("Frame") then
-                if c.ZIndex == 2 then bar = c
-                elseif c.ZIndex == 4 then marker = c end
-            end
-        end
-        if not (bar and marker) then return nil end
-        return { gui = gui, panel = panel, label = label, bar = bar, marker = marker, progFill = progFill }
-    end
-
-    local refs, reelHolding, lastX, vEst, warnedGui = nil, false, nil, 0, false
-    local fightStartClock = 0
-    local instantLandedThisFight = false
-    local lastInstantLandAttempt = 0
-    local lastProgScale = 0.3
-    local suppressMinigameUntil = 0
-
-    local function setReelHold(want)
-        if want and not reelHolding then
-            if fishMouseDown() then reelHolding = true end
-        elseif (not want) and reelHolding then
-            fishMouseUp()
-            reelHolding = false
-        end
-    end
-
-    track(RunService.RenderStepped:Connect(function(dt)
-        if not alive then return end
-        local now = os.clock()
-        local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
-
-        if Fish.instantCatch and (isFight or now < suppressMinigameUntil) then
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
-            if pg then
-                local mg = pg:FindFirstChild("FishingMinigame")
-                if mg then
-                    if mg.Enabled then mg.Enabled = false end
-                    local loseSfx = mg:FindFirstChild("Lose")
-                    if loseSfx and loseSfx:IsA("Sound") and loseSfx.IsPlaying then
-                        loseSfx:Stop()
-                    end
-                    if refs and refs.label and refs.label.Text == "The fish got away..." then
-                        refs.label.Text = ""
-                    end
-                end
-                local hb = pg:FindFirstChild("BlockHotbar")
-                if hb and not hb.Enabled then hb.Enabled = true end
-            end
-        end
-
-        if isFight and Fish.instantCatch and FishingAction then
-            if fightStartClock > 0 and (now - fightStartClock) >= 0.40 and (now - lastInstantLandAttempt) >= 0.15 then
-                lastInstantLandAttempt = now
-                instantLandedThisFight = true
-                FishingAction:FireServer("Land")
-            end
-        end
-
-        local fighting = (Fish.autoReel or Fish.instantCatch) and isFight
-        if fighting then
-            if not (refs and refs.bar.Parent and refs.marker.Parent) then
-                refs = findMinigame()
-            end
-            if refs and refs.panel.Visible then
-                if refs.progFill then
-                    lastProgScale = refs.progFill.Size.X.Scale
-                end
-                local txt = refs.label and refs.label.Text or ""
-                if txt ~= "GOT IT!" and txt ~= "The fish got away..." then
-                    local x = refs.bar.Position.X.Scale
-                    local net = refs.bar.Size.X.Scale
-                    local fx = refs.marker.Position.X.Scale
-                    if lastX then
-                        local step = math.max(dt, 1 / 240)
-                        local v = math.clamp((x - lastX) / step, -1.5, 1.5)
-                        vEst = vEst + (v - vEst) * 0.6
-                        local center = x + net / 2
-                        local target = math.clamp(fx, net / 2, 1 - net / 2)
-                        local stop = center + vEst * LATENCY + vEst * math.abs(vEst) / (2 * ACCEL)
-                        setReelHold(stop < target)
-                    end
-                    lastX = x
-                    return
-                end
-            elseif not refs and not warnedGui then
-                warnedGui = true
-            end
-        end
-        setReelHold(false)
-        lastX = nil
-        vEst = 0
-    end))
-
-    local fightSeen = false
-    local prevState = LocalPlayer:GetAttribute("FishState")
-    local lastCycleEnd, pendingRecastAt, pendingSince = 0, nil, 0
-
-    local function cycleEnded()
-        local now = os.clock()
-        if now - lastCycleEnd < 0.35 then return end
-        lastCycleEnd = now
-        if Fish.instantCatch then suppressMinigameUntil = now + 1.2 end
-
-        local recastDelay = Fish.instantCatch and 0.05 or (2.2 + math.random() * 1.4)
-        pendingRecastAt = now + recastDelay
-        pendingSince = now
-
-        if fightSeen then
-            local didInstant = instantLandedThisFight
-            local finalProg = lastProgScale
-            fightSeen = false
-            instantLandedThisFight = false
-            fightStartClock = 0
-            task.delay(0.12, function()
-                local txt = refs and refs.label and refs.label.Text or ""
-                if txt == "GOT IT!" then
-                    fishStats.caught += 1
-                    Shared.fishStatus("Ikan didapat!")
-                elseif didInstant and finalProg > 0.05 then
-                    fishStats.caught += 1
-                    Shared.fishStatus("Instant Catch! Ikan didapat!")
-                elseif txt == "The fish got away..." or finalProg <= 0.05 then
-                    fishStats.lost += 1
-                    Shared.fishStatus("Ikan lepas")
-                end
-                Shared.updateFishStats()
-            end)
-        end
-    end
-
-    track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
-        local st = LocalPlayer:GetAttribute("FishState")
-        if st == "fight" then
-            fightSeen = true
-            warnedGui = false
-            instantLandedThisFight = false
-            lastProgScale = 0.3
-            fightStartClock = os.clock()
-            lastInstantLandAttempt = 0
-            Shared.fishStatus(Fish.instantCatch and "Ikan nyangkut! Silent Instant Catch..." or "Ikan menggigit! Menarik...")
-        end
-        if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
-            cycleEnded()
-        end
-        prevState = st
-    end))
-
-    task.spawn(function()
-        while alive do
-            task.wait(0.03)
-            local now = os.clock()
-
-            if awaitingCastSince and now - awaitingCastSince > 4 then
-                awaitingCastSince = nil
-                failCount += 1
-                if failCount >= 3 then
-                    Fish.autoRecast = false
-                    Shared.refreshFishToggles()
-                    Shared.refreshTabBadges()
-                    Shared.fishStatus("Lempar ulang dimatikan (3x gagal)")
-                else
-                    pendingRecastAt = now + (Fish.instantCatch and 0.5 or (2 + math.random() * 1.5))
-                    pendingSince = now
-                end
-            end
-
-            if pendingRecastAt and Fish.autoCast and Fish.autoRecast then
-                if not recastPos then
-                    Shared.fishStatus("Klik air sekali dulu agar posisi terekam")
-                    pendingRecastAt = nil
-                elseif now - pendingSince > 25 then
-                    pendingRecastAt = nil
-                elseif now >= pendingRecastAt
-                    and LocalPlayer:GetAttribute("FishState") == nil
-                    and not LocalPlayer:GetAttribute("CastCharge")
-                    and not castJob
-                    and not fishDown
-                    and not awaitingCastSince then
-                    pendingRecastAt = nil
-                    awaitingCastSince = now
-                    Shared.fishStatus("Lempar ulang: klik posisi awal...")
-                    task.spawn(doRecast, recastPos)
-                end
-            end
-        end
-    end)
-
-    table.insert(CleanupList, function()
-        castJob = nil
-        if reelHolding or fishDown then
-            pcall(fishMouseUp)
-        end
-    end)
+    return false
 end
 
-------------------------------------------------------------
--- 6. ENGINE C: AUTO SURGERY v3.3 (Smart Priority + Anti-Slowdown)
-------------------------------------------------------------
-do
-    local BlockConfig = GameMods.BlockConfig
-    local WorldGrid = GameMods.WorldGrid
-    local SurgeryAction = GameMods.SurgeryAction
-    local BackpackGet = GameMods.BackpackGet
-    local BackpackSync = GameMods.BackpackSync
+local function fishMouseUp()
+    local p = fishHeldPos or screenCenter()
+    sendMouseRaw(false, p.X, p.Y, false)
+    fishDown = false
+end
 
-    local surgBackpack = {}
-    local surgSessionOpen = false
-    local surgGx, surgGy, surgUid = nil, nil, nil
-    local surgState = nil
-    local labKitDone = false
-    local countedResultForOpen = false
-    local lastSurgActionAt = 0
-    local lastSurgOpenedAt = 0
-    local surgFailStreak = 0
-    local lastWrenchAttempt = 0
+local lastClickPos, lastClickTime, recastPos = nil, 0, nil
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if os.clock() - lastScriptMouseClock < 0.35 then return end
+    lastClickPos = UserInputService:GetMouseLocation()
+    lastClickTime = os.clock()
+end))
 
-    local function refreshSurgBackpack()
-        if not BackpackGet then return end
-        local ok, data = pcall(function() return BackpackGet:InvokeServer() end)
-        if ok and typeof(data) == "table" then
+local castJob, castFill = nil, nil
+local avgDt = 1 / 60
+local lastPerfectTime, failCount = 0, 0
+local awaitingCastSince = nil
+
+local function findCastFill()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local bb = pg and pg:FindFirstChild("CastMeter")
+    if not bb then return nil end
+    for _, d in ipairs(bb:GetDescendants()) do
+        if d:IsA("Frame") and d.AnchorPoint.X == 0 and d.AnchorPoint.Y == 1 then
+            return d
+        end
+    end
+    return nil
+end
+
+local function endCastJob(msg)
+    castJob = nil
+    if msg then fishStatus(msg) end
+end
+
+local function startCastJob()
+    if castJob then return end
+    local now = os.clock()
+    local holding = fishDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+    local delayPress = Fish.instantCatch and 0.02 or (0.15 + math.random() * 0.2)
+    castJob = {
+        start = now,
+        pressed = holding,
+        pressAt = now + delayPress,
+        pressTime = holding and now or nil,
+        prev = 0,
+        lastP = 0,
+        sawPower = false,
+        sawCharge = false,
+        chargeStart = nil,
+        tries = 0,
+    }
+    fishStatus(holding and "Lempar: meter jalan, menunggu puncak..." or "Lempar: bersiap menekan klik...")
+end
+
+local function doRecast(pos)
+    if not fishMouseDown(pos) then
+        fishStatus("GAGAL: executor tidak bisa simulasi klik")
+        return false
+    end
+    local t = os.clock()
+    while alive and not castJob and os.clock() - t < 0.45 do
+        task.wait()
+    end
+    if not castJob and fishDown then
+        fishMouseUp()
+    end
+    return true
+end
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not alive then return end
+    avgDt = avgDt + (math.min(dt, 0.1) - avgDt) * 0.1
+
+    local job = castJob
+    if not job then return end
+    local now = os.clock()
+
+    if not Fish.autoCast then
+        if fishDown then fishMouseUp() end
+        endCastJob("Auto Lempar dimatikan")
+        return
+    end
+
+    if now - job.start > 12 then
+        if fishDown then fishMouseUp() end
+        endCastJob("Lempar: waktu habis")
+        return
+    end
+
+    if not job.pressed then
+        if now < job.pressAt then return end
+        if not fishMouseDown() then
+            endCastJob("GAGAL: executor tidak bisa simulasi klik")
+            return
+        end
+        job.pressed = true
+        job.pressTime = now
+        fishStatus("Lempar: menahan klik, meter naik...")
+        return
+    end
+
+    if not (castFill and castFill.Parent) then
+        castFill = findCastFill()
+    end
+
+    local charging = LocalPlayer:GetAttribute("CastCharge")
+    if charging then
+        job.sawCharge = true
+        if not job.chargeStart then job.chargeStart = now end
+    end
+
+    local p, ready
+    if castFill then
+        p = castFill.Size.Y.Scale
+        if p > 0.001 then job.sawPower = true end
+        ready = job.sawPower
+    elseif job.chargeStart then
+        local x = ((now - job.chargeStart) * 1.1) % 2
+        p = (x <= 1) and x or (2 - x)
+        ready = true
+    else
+        p, ready = 0, false
+    end
+
+    if job.sawCharge and not charging then
+        if fishDown then fishMouseUp() end
+        endCastJob(string.format("Lemparan selesai di luar script (power %.2f)", job.lastP))
+        return
+    end
+
+    if (not job.sawPower) and (not job.sawCharge) and now - job.pressTime > 1.5 then
+        if fishDown then fishMouseUp() end
+        job.tries += 1
+        if job.tries >= 3 then
+            endCastJob("GAGAL: klik dari script tidak terbaca game (3x)")
+            return
+        end
+        if inputMode == "EXEC" then
+            inputMode = nil
+        elseif mouse1press then
+            inputMode = "EXEC"
+        end
+        job.pressed = false
+        job.pressAt = now + 0.3
+        fishStatus("Klik tidak terbaca, ganti metode input...")
+        return
+    end
+
+    local rising = p > job.prev
+    job.prev = p
+    job.lastP = p
+    if not ready then return end
+
+    local lead = 1.1 * (2 * avgDt + 0.02)
+    local shouldRelease
+    if rising then
+        shouldRelease = p >= math.max(PERFECT + 0.02, math.min(0.97, 1 - lead))
+    else
+        shouldRelease = p >= PERFECT + lead + 0.01
+    end
+    if not shouldRelease then return end
+
+    fishMouseUp()
+    castJob = nil
+    local releasedAt = now
+    fishStatus(string.format("Lempar: dilepas di power %.2f, menunggu...", p))
+    task.delay(1.2, function()
+        if not alive then return end
+        if LocalPlayer:GetAttribute("FishState") == "fight" then return end
+        if lastPerfectTime >= releasedAt then
+            fishStatus(string.format("Lempar PERFECT (%.2f). Menunggu ikan...", p))
+        else
+            fishStatus(string.format("Lempar biasa (%.2f). Menunggu ikan...", p))
+        end
+    end)
+end))
+
+track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
+    local req = LocalPlayer:GetAttribute("CastRequest")
+    if typeof(req) ~= "string" then return end
+    local now = os.clock()
+    failCount = 0
+    awaitingCastSince = nil
+    fishStats.casts += 1
+    updateFishStats()
+
+    if lastClickPos and now - lastClickTime < 2.5 then
+        recastPos = lastClickPos
+    end
+    if Fish.autoCast then
+        startCastJob()
+    end
+end))
+
+track(LocalPlayer:GetAttributeChangedSignal("CastPerfect"):Connect(function()
+    lastPerfectTime = os.clock()
+    fishStats.perfect += 1
+    updateFishStats()
+end))
+
+local function findMinigame()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local gui = pg and pg:FindFirstChild("FishingMinigame")
+    if not gui then return nil end
+
+    local panel
+    for _, c in ipairs(gui:GetChildren()) do
+        if c:IsA("Frame") then panel = c break end
+    end
+    if not panel then return nil end
+
+    local inner
+    for _, c in ipairs(panel:GetChildren()) do
+        if c:IsA("Frame") then inner = c break end
+    end
+    if not inner then return nil end
+
+    local track_, label, progFill
+    for _, c in ipairs(inner:GetChildren()) do
+        if c:IsA("Frame") and c.Size.Y.Offset == 34 and not track_ then
+            track_ = c
+        elseif c:IsA("Frame") and c.Size.Y.Offset == 6 and not progFill then
+            for _, sub in ipairs(c:GetChildren()) do
+                if sub:IsA("Frame") and sub.Size.Y.Scale == 1 then
+                    progFill = sub
+                    break
+                end
+            end
+        elseif c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not label then
+            label = c
+        end
+    end
+    if not track_ then return nil end
+
+    local bar, marker
+    for _, c in ipairs(track_:GetChildren()) do
+        if c:IsA("Frame") then
+            if c.ZIndex == 2 then bar = c
+            elseif c.ZIndex == 4 then marker = c end
+        end
+    end
+    if not (bar and marker) then return nil end
+    return { gui = gui, panel = panel, label = label, bar = bar, marker = marker, progFill = progFill }
+end
+
+local refs, reelHolding, lastX, vEst, warnedGui = nil, false, nil, 0, false
+local fightStartClock = 0
+local instantLandedThisFight = false
+local lastInstantLandAttempt = 0
+local lastProgScale = 0.3
+local suppressMinigameUntil = 0
+
+local function setReelHold(want)
+    if want and not reelHolding then
+        if fishMouseDown() then reelHolding = true end
+    elseif (not want) and reelHolding then
+        fishMouseUp()
+        reelHolding = false
+    end
+end
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not alive then return end
+    local now = os.clock()
+    local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
+
+    if Fish.instantCatch and (isFight or now < suppressMinigameUntil) then
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            local mg = pg:FindFirstChild("FishingMinigame")
+            if mg then
+                if mg.Enabled then mg.Enabled = false end
+                local loseSfx = mg:FindFirstChild("Lose")
+                if loseSfx and loseSfx:IsA("Sound") and loseSfx.IsPlaying then
+                    loseSfx:Stop()
+                end
+                if refs and refs.label and refs.label.Text == "The fish got away..." then
+                    refs.label.Text = ""
+                end
+            end
+            local hb = pg:FindFirstChild("BlockHotbar")
+            if hb and not hb.Enabled then hb.Enabled = true end
+        end
+    end
+
+    if isFight and Fish.instantCatch and FishingAction then
+        if fightStartClock > 0 and (now - fightStartClock) >= 0.40 and (now - lastInstantLandAttempt) >= 0.15 then
+            lastInstantLandAttempt = now
+            instantLandedThisFight = true
+            FishingAction:FireServer("Land")
+        end
+    end
+
+    local fighting = (Fish.autoReel or Fish.instantCatch) and isFight
+    if fighting then
+        if not (refs and refs.bar.Parent and refs.marker.Parent) then
+            refs = findMinigame()
+        end
+        if refs and refs.panel.Visible then
+            if refs.progFill then
+                lastProgScale = refs.progFill.Size.X.Scale
+            end
+            local txt = refs.label and refs.label.Text or ""
+            if txt ~= "GOT IT!" and txt ~= "The fish got away..." then
+                local x = refs.bar.Position.X.Scale
+                local net = refs.bar.Size.X.Scale
+                local fx = refs.marker.Position.X.Scale
+                if lastX then
+                    local step = math.max(dt, 1 / 240)
+                    local v = math.clamp((x - lastX) / step, -1.5, 1.5)
+                    vEst = vEst + (v - vEst) * 0.6
+                    local center = x + net / 2
+                    local target = math.clamp(fx, net / 2, 1 - net / 2)
+                    local stop = center + vEst * LATENCY + vEst * math.abs(vEst) / (2 * ACCEL)
+                    setReelHold(stop < target)
+                end
+                lastX = x
+                return
+            end
+        elseif not refs and not warnedGui then
+            warnedGui = true
+        end
+    end
+    setReelHold(false)
+    lastX = nil
+    vEst = 0
+end))
+
+local fightSeen = false
+local prevState = LocalPlayer:GetAttribute("FishState")
+local lastCycleEnd, pendingRecastAt, pendingSince = 0, nil, 0
+
+local function cycleEnded()
+    local now = os.clock()
+    if now - lastCycleEnd < 0.35 then return end
+    lastCycleEnd = now
+    if Fish.instantCatch then suppressMinigameUntil = now + 1.2 end
+
+    local recastDelay = Fish.instantCatch and 0.05 or (2.2 + math.random() * 1.4)
+    pendingRecastAt = now + recastDelay
+    pendingSince = now
+
+    if fightSeen then
+        local didInstant = instantLandedThisFight
+        local finalProg = lastProgScale
+        fightSeen = false
+        instantLandedThisFight = false
+        fightStartClock = 0
+        task.delay(0.12, function()
+            local txt = refs and refs.label and refs.label.Text or ""
+            if txt == "GOT IT!" then
+                fishStats.caught += 1
+                fishStatus("Ikan didapat!")
+            elseif didInstant and finalProg > 0.05 then
+                fishStats.caught += 1
+                fishStatus("Instant Catch! Ikan didapat!")
+            elseif txt == "The fish got away..." or finalProg <= 0.05 then
+                fishStats.lost += 1
+                fishStatus("Ikan lepas")
+            end
+            updateFishStats()
+        end)
+    end
+end
+
+track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
+    local st = LocalPlayer:GetAttribute("FishState")
+    if st == "fight" then
+        fightSeen = true
+        warnedGui = false
+        instantLandedThisFight = false
+        lastProgScale = 0.3
+        fightStartClock = os.clock()
+        lastInstantLandAttempt = 0
+        fishStatus(Fish.instantCatch and "Ikan nyangkut! Silent Instant Catch..." or "Ikan menggigit! Menarik...")
+    end
+    if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
+        cycleEnded()
+    end
+    prevState = st
+end))
+
+task.spawn(function()
+    while alive do
+        task.wait(0.03)
+        local now = os.clock()
+
+        if awaitingCastSince and now - awaitingCastSince > 4 then
+            awaitingCastSince = nil
+            failCount += 1
+            if failCount >= 3 then
+                Fish.autoRecast = false
+                refreshFishToggles()
+                refreshTabBadges()
+                fishStatus("Lempar ulang dimatikan (3x gagal)")
+            else
+                pendingRecastAt = now + (Fish.instantCatch and 0.5 or (2 + math.random() * 1.5))
+                pendingSince = now
+            end
+        end
+
+        if pendingRecastAt and Fish.autoCast and Fish.autoRecast then
+            if not recastPos then
+                fishStatus("Klik air sekali dulu agar posisi terekam")
+                pendingRecastAt = nil
+            elseif now - pendingSince > 25 then
+                pendingRecastAt = nil
+            elseif now >= pendingRecastAt
+                and LocalPlayer:GetAttribute("FishState") == nil
+                and not LocalPlayer:GetAttribute("CastCharge")
+                and not castJob
+                and not fishDown
+                and not awaitingCastSince then
+                pendingRecastAt = nil
+                awaitingCastSince = now
+                fishStatus("Lempar ulang: klik posisi awal...")
+                task.spawn(doRecast, recastPos)
+            end
+        end
+    end
+end)
+
+------------------------------------------------------------
+-- 6. ENGINE C: AUTO SURGERY (Direct SurgeryAction + st.fixed/lab/ultra)
+------------------------------------------------------------
+local surgBackpack = {}
+local surgSessionOpen = false
+local surgGx, surgGy, surgUid = nil, nil, nil
+local surgState = nil
+local labKitDone = false
+local countedResultForOpen = false
+local lastSurgActionAt = 0
+local lastSurgOpenedAt = 0
+local surgFailStreak = 0
+
+local function refreshSurgBackpack()
+    if not BackpackGet then return end
+    local ok, data = pcall(function() return BackpackGet:InvokeServer() end)
+    if ok and typeof(data) == "table" then
+        surgBackpack = data
+    end
+end
+
+task.spawn(refreshSurgBackpack)
+if BackpackSync then
+    track(BackpackSync.OnClientEvent:Connect(function(data)
+        if typeof(data) == "table" then
             surgBackpack = data
         end
-    end
+    end))
+end
 
-    task.spawn(refreshSurgBackpack)
-    if BackpackSync then
-        track(BackpackSync.OnClientEvent:Connect(function(data)
-            if typeof(data) == "table" then
-                surgBackpack = data
-            end
-        end))
+local function hideGameSurgeryUI()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("SurgeryUI")
+    if sg and sg.Enabled then
+        sg.Enabled = false
     end
+end
 
-    local function hideGameSurgeryUI()
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        local sg = pg and pg:FindFirstChild("SurgeryUI")
-        if sg and sg.Enabled then
-            sg.Enabled = false
+local function readSurgeryUISnapshot(ignoreEnabled)
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("SurgeryUI")
+    if not sg then return nil end
+    if not ignoreEnabled and not sg.Enabled then return nil end
+
+    local mainPanel
+    for _, ch in ipairs(sg:GetChildren()) do
+        if ch:IsA("Frame") and ch.Size == UDim2.fromOffset(880, 540) then
+            mainPanel = ch
+            break
         end
     end
+    if not mainPanel then return nil end
 
-    local function readSurgeryUISnapshot(ignoreEnabled)
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        local sg = pg and pg:FindFirstChild("SurgeryUI")
-        if not sg then return nil end
-        if not ignoreEnabled and not sg.Enabled then return nil end
-
-        local mainPanel
-        for _, ch in ipairs(sg:GetChildren()) do
-            if ch:IsA("Frame") and ch.Size == UDim2.fromOffset(880, 540) then
-                mainPanel = ch
-                break
-            end
-        end
-        if not mainPanel then return nil end
-
-        local leftCard, toolsCard, logLabel, skillText
-        for _, ch in ipairs(mainPanel:GetChildren()) do
-            if ch:IsA("Frame") then
-                if ch.Size == UDim2.fromOffset(372, 392) then
-                    leftCard = ch
-                elseif ch.Size == UDim2.fromOffset(476, 392) then
-                    toolsCard = ch
-                elseif ch.Size == UDim2.new(1, 0, 0, 60) then
-                    for _, d in ipairs(ch:GetDescendants()) do
-                        if d:IsA("TextLabel") and d.TextXAlignment == Enum.TextXAlignment.Right and d.Text:find("/", 1, true) then
-                            skillText = d.Text
-                        end
-                    end
-                elseif ch.Size == UDim2.new(1, -168, 0, 50) then
-                    for _, sub in ipairs(ch:GetChildren()) do
-                        if sub:IsA("TextLabel") then logLabel = sub break end
+    local leftCard, toolsCard, logLabel, skillText
+    for _, ch in ipairs(mainPanel:GetChildren()) do
+        if ch:IsA("Frame") then
+            if ch.Size == UDim2.fromOffset(372, 392) then
+                leftCard = ch
+            elseif ch.Size == UDim2.fromOffset(476, 392) then
+                toolsCard = ch
+            elseif ch.Size == UDim2.new(1, 0, 0, 60) then
+                for _, d in ipairs(ch:GetDescendants()) do
+                    if d:IsA("TextLabel") and d.TextXAlignment == Enum.TextXAlignment.Right and d.Text:find("/", 1, true) then
+                        skillText = d.Text
                     end
                 end
-            end
-        end
-        if not (leftCard and toolsCard) then return nil end
-
-        local diagText, pulseText = "", ""
-        local badges = {}
-        for _, ch in ipairs(leftCard:GetChildren()) do
-            if ch:IsA("TextLabel") and ch.Position == UDim2.fromOffset(102, 30) then
-                diagText = ch.Text
-            elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 60) then
+            elseif ch.Size == UDim2.new(1, -168, 0, 50) then
                 for _, sub in ipairs(ch:GetChildren()) do
-                    if sub:IsA("TextLabel") and sub.Position == UDim2.new(1, -104, 0, 30) then
-                        pulseText = sub.Text
-                        break
-                    end
+                    if sub:IsA("TextLabel") then logLabel = sub break end
                 end
-            elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 156) then
-                for _, cell in ipairs(ch:GetChildren()) do
-                    if cell:IsA("Frame") then
-                        local keyName, valName
-                        for _, lbl in ipairs(cell:GetChildren()) do
-                            if lbl:IsA("TextLabel") then
-                                if lbl.Position == UDim2.fromOffset(8, 2) then
-                                    keyName = lbl.Text
-                                elseif lbl.Position == UDim2.fromOffset(6, 14) then
-                                    valName = lbl.Text
-                                end
+            end
+        end
+    end
+    if not (leftCard and toolsCard) then return nil end
+
+    local diagText, pulseText = "", ""
+    local badges = {}
+    for _, ch in ipairs(leftCard:GetChildren()) do
+        if ch:IsA("TextLabel") and ch.Position == UDim2.fromOffset(102, 30) then
+            diagText = ch.Text
+        elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 60) then
+            for _, sub in ipairs(ch:GetChildren()) do
+                if sub:IsA("TextLabel") and sub.Position == UDim2.new(1, -104, 0, 30) then
+                    pulseText = sub.Text
+                    break
+                end
+            end
+        elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 156) then
+            for _, cell in ipairs(ch:GetChildren()) do
+                if cell:IsA("Frame") then
+                    local keyName, valName
+                    for _, lbl in ipairs(cell:GetChildren()) do
+                        if lbl:IsA("TextLabel") then
+                            if lbl.Position == UDim2.fromOffset(8, 2) then
+                                keyName = lbl.Text
+                            elseif lbl.Position == UDim2.fromOffset(6, 14) then
+                                valName = lbl.Text
                             end
                         end
-                        if keyName and valName then
-                            badges[keyName] = valName
-                        end
+                    end
+                    if keyName and valName then
+                        badges[keyName] = valName
                     end
                 end
             end
         end
-
-        local fixBtn
-        for _, ch in ipairs(toolsCard:GetChildren()) do
-            if ch:IsA("TextButton") and ch.Size == UDim2.fromOffset(448, 40) then
-                fixBtn = ch
-                break
-            end
-        end
-
-        return {
-            sg = sg,
-            diag = diagText,
-            skill = tonumber(string.match(skillText or "", "^(%d+)")) or 0,
-            pulse = pulseText,
-            badges = badges,
-            log = logLabel and logLabel.Text or "",
-            canFix = fixBtn and fixBtn.Visible and fixBtn.Active or false,
-        }
     end
 
-    local function uiSnapshotToState(snap)
-        local b = snap.badges
-        local statusTxt = b.STATUS or ""
-        if statusTxt == "..." or statusTxt == "" then return nil end
-
-        local comaLimit = (BlockConfig and BlockConfig.Surgery and BlockConfig.Surgery.ComaTurns) or 18
-        local heartVal = nil
-        local sleepVal, comingVal = 0, 0
-        if statusTxt:find("HEART STOPPED", 1, true) or snap.pulse == "FLATLINE!" then
-            heartVal = tonumber(string.match(statusTxt, "%((%d+)%)")) or 1
-        elseif statusTxt == "Near coma" then
-            sleepVal = comaLimit - 3
-        elseif statusTxt:sub(1, 6) == "Asleep" then
-            sleepVal = tonumber(string.match(statusTxt, "%((%d+)%)")) or 1
-        elseif statusTxt == "Coming to" then
-            comingVal = 1
+    local fixBtn
+    for _, ch in ipairs(toolsCard:GetChildren()) do
+        if ch:IsA("TextButton") and ch.Size == UDim2.fromOffset(448, 40) then
+            fixBtn = ch
+            break
         end
-
-        local bloodVal = 85
-        if snap.pulse == "FLATLINE!" then bloodVal = 0
-        elseif snap.pulse == "Very weak" then bloodVal = 15
-        elseif snap.pulse == "Weak" then bloodVal = 35
-        elseif snap.pulse == "Steady" then bloodVal = 60 end
-
-        local rateMap = { ["None"] = 0, ["Slowly rising"] = 1, ["Climbing"] = 2, ["Climbing fast"] = 3 }
-        local dirtMap = { ["Clean"] = 0, ["Not sanitized"] = 1, ["Unclean"] = 2, ["Unsanitary"] = 3 }
-        local visMap = { ["Clear"] = 0, ["Hard to see"] = 1 }
-        local bleedMap = { ["None"] = 0, ["Slow"] = 1, ["Bleeding"] = 2, ["Quick!"] = 3 }
-
-        local incTxt = b.INCISIONS or "0"
-        local incVal = tonumber(string.match(incTxt, "^(%d+)")) or 0
-        local needIncVal = tonumber(string.match(incTxt, "/%s*(%d+)"))
-
-        local bonesTxt = b.BONES or ""
-        local isUltra = (bonesTxt ~= "Use Ultrasound")
-        local brokenVal, shatteredVal = nil, nil
-        if isUltra then
-            brokenVal = tonumber(string.match(bonesTxt, "(%d+)%s*broken")) or 0
-            shatteredVal = tonumber(string.match(bonesTxt, "(%d+)%s*shattered")) or 0
-        end
-
-        local fixedVal = string.find(string.lower(snap.log or ""), "now close up", 1, true) ~= nil
-
-        return {
-            active = true,
-            fixed = fixedVal,
-            lab = false,
-            ultra = isUltra,
-            canFix = snap.canFix,
-            diag = snap.diag,
-            log = snap.log,
-            skill = snap.skill,
-            heart = heartVal,
-            blood = bloodVal,
-            sleep = sleepVal,
-            coming = comingVal,
-            temp = tonumber(string.match(b.TEMPERATURE or "", "([%d%.]+)")) or 98.6,
-            rate = rateMap[b.FEVER or "None"] or 0,
-            dirt = dirtMap[b["OPERATION SITE"] or "Clean"] or 0,
-            vis = visMap[b.VISIBILITY or "Clear"] or 2,
-            bleed = bleedMap[b.BLEEDING or "None"] or 0,
-            inc = incVal,
-            needInc = needIncVal,
-            broken = brokenVal,
-            shattered = shatteredVal,
-        }
     end
 
-    track(LocalPlayer:GetAttributeChangedSignal("SurgeryRequest"):Connect(function()
-        local req = LocalPlayer:GetAttribute("SurgeryRequest")
-        if typeof(req) ~= "string" then return end
-        local gxS, gyS = string.match(req, "^(%-?%d+),(%-?%d+),")
-        local gx, gy = tonumber(gxS), tonumber(gyS)
-        if not gx or not gy then return end
-        local uid = tonumber(string.match(req, ",u(%d+)$"))
+    return {
+        sg = sg,
+        diag = diagText,
+        skill = tonumber(string.match(skillText or "", "^(%d+)")) or 0,
+        pulse = pulseText,
+        badges = badges,
+        log = logLabel and logLabel.Text or "",
+        canFix = fixBtn and fixBtn.Visible and fixBtn.Active or false,
+    }
+end
 
-        surgGx, surgGy, surgUid = gx, gy, uid
-        surgSessionOpen = true
-        surgState = nil
+local function uiSnapshotToState(snap)
+    local b = snap.badges
+    local statusTxt = b.STATUS or ""
+    if statusTxt == "..." or statusTxt == "" then return nil end
+
+    local comaLimit = (BlockConfig and BlockConfig.Surgery and BlockConfig.Surgery.ComaTurns) or 18
+    local heartVal = nil
+    local sleepVal, comingVal = 0, 0
+    if statusTxt:find("HEART STOPPED", 1, true) or snap.pulse == "FLATLINE!" then
+        heartVal = tonumber(string.match(statusTxt, "%((%d+)%)")) or 1
+    elseif statusTxt == "Near coma" then
+        sleepVal = comaLimit - 3
+    elseif statusTxt:sub(1, 6) == "Asleep" then
+        sleepVal = tonumber(string.match(statusTxt, "%((%d+)%)")) or 1
+    elseif statusTxt == "Coming to" then
+        comingVal = 1
+    end
+
+    local bloodVal = 85
+    if snap.pulse == "FLATLINE!" then bloodVal = 0
+    elseif snap.pulse == "Very weak" then bloodVal = 15
+    elseif snap.pulse == "Weak" then bloodVal = 35
+    elseif snap.pulse == "Steady" then bloodVal = 60 end
+
+    local rateMap = { ["None"] = 0, ["Slowly rising"] = 1, ["Climbing"] = 2, ["Climbing fast"] = 3 }
+    local dirtMap = { ["Clean"] = 0, ["Not sanitized"] = 1, ["Unclean"] = 2, ["Unsanitary"] = 3 }
+    local visMap = { ["Clear"] = 0, ["Hard to see"] = 1 }
+    local bleedMap = { ["None"] = 0, ["Slow"] = 1, ["Bleeding"] = 2, ["Quick!"] = 3 }
+
+    local incTxt = b.INCISIONS or "0"
+    local incVal = tonumber(string.match(incTxt, "^(%d+)")) or 0
+    local needIncVal = tonumber(string.match(incTxt, "/%s*(%d+)"))
+
+    local bonesTxt = b.BONES or ""
+    local isUltra = (bonesTxt ~= "Use Ultrasound")
+    local brokenVal, shatteredVal = nil, nil
+    if isUltra then
+        brokenVal = tonumber(string.match(bonesTxt, "(%d+)%s*broken")) or 0
+        shatteredVal = tonumber(string.match(bonesTxt, "(%d+)%s*shattered")) or 0
+    end
+
+    local fixedVal = string.find(string.lower(snap.log or ""), "now close up", 1, true) ~= nil
+
+    return {
+        active = true,
+        fixed = fixedVal,
+        lab = false,
+        ultra = isUltra,
+        canFix = snap.canFix,
+        diag = snap.diag,
+        log = snap.log,
+        skill = snap.skill,
+        heart = heartVal,
+        blood = bloodVal,
+        sleep = sleepVal,
+        coming = comingVal,
+        temp = tonumber(string.match(b.TEMPERATURE or "", "([%d%.]+)")) or 98.6,
+        rate = rateMap[b.FEVER or "None"] or 0,
+        dirt = dirtMap[b["OPERATION SITE"] or "Clean"] or 0,
+        vis = visMap[b.VISIBILITY or "Clear"] or 2,
+        bleed = bleedMap[b.BLEEDING or "None"] or 0,
+        inc = incVal,
+        needInc = needIncVal,
+        broken = brokenVal,
+        shattered = shatteredVal,
+    }
+end
+
+track(LocalPlayer:GetAttributeChangedSignal("SurgeryRequest"):Connect(function()
+    local req = LocalPlayer:GetAttribute("SurgeryRequest")
+    if typeof(req) ~= "string" then return end
+    local gxS, gyS = string.match(req, "^(%-?%d+),(%-?%d+),")
+    local gx, gy = tonumber(gxS), tonumber(gyS)
+    if not gx or not gy then return end
+    local uid = tonumber(string.match(req, ",u(%d+)$"))
+
+    surgGx, surgGy, surgUid = gx, gy, uid
+    surgSessionOpen = true
+    surgState = nil
+    labKitDone = false
+    countedResultForOpen = false
+    surgFailStreak = 0
+    lastSurgOpenedAt = os.clock()
+    lastSurgActionAt = os.clock()
+    task.spawn(refreshSurgBackpack)
+
+    if Surg.autoSolve then
+        task.defer(hideGameSurgeryUI)
+    end
+end))
+
+local function formatSurgInfo(st)
+    if not st then return "Pasien: -" end
+    local sleepTxt = st.heart and "FLAT!" or ((st.sleep or 0) > 0 and ("Slp:" .. st.sleep) or ((st.coming or 0) > 0 and "Com" or "Awk"))
+    local phaseTxt = st.fixed and "FIXD" or ((st.ultra == false or st.broken == nil) and "B:?" or string.format("B:%d/%d", st.broken or 0, st.shattered or 0))
+    return string.format("%s | %s | T:%.0f | Inc:%d%s | %s | Sk:%d",
+        st.diag ~= "" and st.diag or "Pasien",
+        sleepTxt,
+        st.temp or 98.6,
+        st.inc or 0,
+        st.needInc and ("/" .. st.needInc) or "",
+        phaseTxt,
+        math.floor(tonumber(st.skill) or 0)
+    )
+end
+
+local function chooseSurgeryToolFromState(st)
+    if not st or st.result ~= nil or st.active == false then return nil, nil, nil end
+
+    local function has(id)
+        return (surgBackpack[id] or 0) > 0
+    end
+
+    if st.lab ~= nil then
+        labKitDone = (st.lab == true)
+    elseif st.log and string.find(string.lower(st.log), "lab", 1, true) then
         labKitDone = false
-        countedResultForOpen = false
-        surgFailStreak = 0
-        lastSurgOpenedAt = os.clock()
-        lastSurgActionAt = os.clock()
-        task.spawn(refreshSurgBackpack)
-
-        if Surg.autoSolve then
-            task.defer(hideGameSurgeryUI)
-        end
-    end))
-
-    local function formatSurgInfo(st)
-        if not st then return "Pasien: -" end
-        local sleepTxt = st.heart and "FLAT!" or ((st.sleep or 0) > 0 and ("Slp:" .. st.sleep) or ((st.coming or 0) > 0 and "Com" or "Awk"))
-        local phaseTxt = st.fixed and "FIXD" or ((st.ultra == false or st.broken == nil) and "B:?" or string.format("B:%d/%d", st.broken or 0, st.shattered or 0))
-        return string.format("%s | %s | T:%.0f | Inc:%d%s | %s | Sk:%d",
-            st.diag ~= "" and st.diag or "Pasien",
-            sleepTxt,
-            st.temp or 98.6,
-            st.inc or 0,
-            st.needInc and ("/" .. st.needInc) or "",
-            phaseTxt,
-            math.floor(tonumber(st.skill) or 0)
-        )
     end
 
-    local function chooseSurgeryToolFromState(st)
-        if not st or st.result ~= nil or st.active == false then return nil, nil, nil end
+    local comaLimit = (BlockConfig and BlockConfig.Surgery and BlockConfig.Surgery.ComaTurns) or 18
+    local sleep = st.sleep or 0
+    local nearComa = sleep > (comaLimit - 4)
+    local isAsleep = sleep > 0
 
-        local function has(id)
-            return (surgBackpack[id] or 0) > 0
-        end
+    local blood = st.blood or 100
+    local temp = st.temp or 98.6
+    local rate = st.rate or 0
+    local dirt = st.dirt or 0
+    local vis = st.vis or 0
+    local bleed = st.bleed or 0
+    local inc = st.inc or 0
+    local needInc = st.needInc
+    local broken = st.broken or 0
+    local shattered = st.shattered or 0
+    local hasUltrasound = (st.ultra == true) or (st.broken ~= nil)
+    local isFixed = (st.fixed == true)
+    local canFix = (st.canFix == true)
 
-        if st.lab ~= nil then
-            labKitDone = (st.lab == true)
-        elseif st.log and string.find(string.lower(st.log), "lab", 1, true) then
-            labKitDone = false
-        end
+    -- 1. DARURAT: Jantung berhenti!
+    if st.heart ~= nil then
+        if has("SurgDefib") then return "TOOL", "SurgDefib", "Jantung berhenti -> Defibrillator" end
+        return nil, nil, "Butuh Surgical Defibrillator (habis)!"
+    end
 
-        local comaLimit = (BlockConfig and BlockConfig.Surgery and BlockConfig.Surgery.ComaTurns) or 18
-        local sleep = st.sleep or 0
-        local nearComa = sleep > (comaLimit - 4)
-        local safeToAnesth = sleep <= (comaLimit - 10)
-        local isAsleep = sleep > 0
-        local needResleepForCut = (sleep <= 1) and safeToAnesth
+    -- 2. DARURAT: Pulse sangat lemah
+    if blood <= 25 and has("SurgTransfusion") then
+        return "TOOL", "SurgTransfusion", "Pulse Very weak -> Transfusion"
+    end
 
-        local blood = st.blood or 100
-        local temp = st.temp or 98.6
-        local rate = st.rate or 0
-        local dirt = st.dirt or 0
-        local vis = st.vis or 0
-        local bleed = st.bleed or 0
-        local inc = st.inc or 0
-        local needInc = st.needInc
-        local broken = st.broken or 0
-        local shattered = st.shattered or 0
-        local hasUltrasound = (st.ultra == true) or (st.broken ~= nil)
-        local isFixed = (st.fixed == true)
-        local canFix = (st.canFix == true)
+    -- 3. Pandangan tertutup total -> Sponge
+    if vis >= 2 and has("SurgSponge") then
+        return "TOOL", "SurgSponge", "Darah menutupi pandangan -> Sponge"
+    end
 
-        -- 1. DARURAT: Jantung berhenti!
-        if st.heart ~= nil then
-            if has("SurgDefib") then return "TOOL", "SurgDefib", "Jantung berhenti -> Defibrillator" end
-            return nil, nil, "Butuh Surgical Defibrillator (habis)!"
-        end
-
-        -- 2. DARURAT: Pulse sangat lemah (Very weak)
-        if blood <= 25 and has("SurgTransfusion") then
-            return "TOOL", "SurgTransfusion", "Pulse Very weak -> Transfusion"
-        end
-
-        -- 3. Pandangan tertutup total (Can't see!) -> Sponge
-        if vis >= 2 and has("SurgSponge") then
-            return "TOOL", "SurgSponge", "Darah menutupi pandangan -> Sponge"
-        end
-
-        -- 4. Pendarahan parah (Quick!)
-        if bleed >= 3 then
-            if isFixed then
-                if inc > 0 and has("SurgStitches") then
-                    return "TOOL", "SurgStitches", "Tutup pendarahan akhir -> Stitches"
-                end
-            else
-                if inc > 0 and has("SurgClamp") then
-                    return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
-                elseif blood <= 45 and has("SurgTransfusion") then
-                    return "TOOL", "SurgTransfusion", "Darah kritis -> Transfusion"
-                end
-            end
-        end
-
-        -- 5. Pulse lemah (Weak) saat berdarah
-        if blood <= 45 and bleed >= 2 and has("SurgTransfusion") then
-            return "TOOL", "SurgTransfusion", "Pulse Weak + berdarah -> Transfusion"
-        end
-
-        -- 6. Demam berbahaya saja: Climbing/Climbing fast (rate >= 2) ATAU suhu >= 106 F
-        if rate >= 2 or temp >= 106.0 then
-            if not labKitDone and has("SurgLabKit") then
-                return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit"
-            elseif has("SurgAntibiotics") then
-                return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics"
-            end
-        end
-
-        -- 7. SUDAH FIXED ("Now close up the patient"): tutup semua inc > 0 pakai Stitches!
+    -- 4. Pendarahan parah (Quick!)
+    if bleed >= 3 then
         if isFixed then
-            if inc > 0 then
-                if has("SurgStitches") then
-                    return "TOOL", "SurgStitches", "Pasca-fix: tutup sayatan (" .. inc .. ") -> Stitches"
-                end
-                return nil, nil, "Butuh Surgical Stitches (habis)!"
+            if inc > 0 and has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Tutup pendarahan akhir -> Stitches"
             end
-            if dirt >= 3 and has("SurgAntiseptic") then
-                return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic"
+        else
+            if inc > 0 and has("SurgClamp") then
+                return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
+            elseif inc > 0 and blood <= 45 and has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Darah kritis -> Stitches"
             end
-            if vis >= 2 and has("SurgSponge") then
-                return "TOOL", "SurgSponge", "Sponge akhir"
-            end
-            return nil, nil, "Menunggu operasi selesai..."
         end
+    end
 
-        -- 8. Cek Ultrasound jika tulang belum diketahui
-        if not hasUltrasound then
-            if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek tulang -> Ultrasound" end
-            return nil, nil, "Butuh Surgical Ultrasound (habis)!"
-        end
+    -- 5. Pulse lemah saat berdarah
+    if blood <= 45 and bleed >= 2 and has("SurgTransfusion") then
+        return "TOOL", "SurgTransfusion", "Pulse Weak + berdarah -> Transfusion"
+    end
 
-        -- 9. Antiseptic seperlunya saja: hanya saat Unsanitary (dirt >= 3)
-        if dirt >= 3 and has("SurgAntiseptic") then
-            return "TOOL", "SurgAntiseptic", "Unsanitary -> Antiseptic"
+    -- 6. Demam naik / tinggi
+    if rate >= 2 or temp >= 103.0 then
+        if not labKitDone and has("SurgLabKit") then
+            return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit dulu"
+        elseif has("SurgAntibiotics") then
+            return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics"
         end
+    end
 
-        -- 10. Tulang hancur (Shattered): wajib tidur sebelum menyayat, lalu Pins
-        if shattered > 0 then
-            if inc == 0 then
-                if (not isAsleep or needResleepForCut) and has("SurgAnesthetic") then
-                    return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
-                end
-                if not isAsleep then
-                    return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic!"
-                end
-                if has("SurgScalpel") then return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel" end
-                return nil, nil, "Butuh Surgical Scalpel (habis)!"
-            elseif has("SurgPins") then
-                return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins"
-            else
-                return nil, nil, "Butuh Surgical Pins (habis)!"
+    -- 7. SUDAH FIXED ("Now close up the patient"): tutup semua inc > 0 pakai Stitches!
+    if isFixed then
+        if inc > 0 then
+            if has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Pasca-fix: tutup sayatan (" .. inc .. ") -> Stitches"
             end
-        end
-
-        -- 11. Tulang patah (Broken) -> Splint
-        if broken > 0 then
-            if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
-            return nil, nil, "Butuh Surgical Splint (habis)!"
-        end
-
-        -- 12. Masih butuh sayatan (inc < needInc): wajib tidur dulu sebelum Scalpel!
-        if needInc ~= nil and inc < needInc then
-            if (not isAsleep or needResleepForCut) and has("SurgAnesthetic") then
-                return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
-            end
-            if not isAsleep then
-                return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic!"
-            end
-            if has("SurgScalpel") then
-                return "TOOL", "SurgScalpel", string.format("Sayatan (%d/%d) -> Scalpel", inc, needInc)
-            end
-            return nil, nil, "Butuh Surgical Scalpel (habis)!"
-        end
-
-        -- 13. Siap FIX IT!
-        if canFix then
-            if not isAsleep and safeToAnesth and has("SurgAnesthetic") then
-                return "TOOL", "SurgAnesthetic", "Bius sebelum FIX IT -> Anesthetic"
-            end
-            return "FIX", nil, "Kondisi siap -> FIX IT!"
-        end
-
-        -- 14. Kondisi penahan jika FIX belum terbuka (seperlunya saja)
-        if inc > (needInc or 0) and has("SurgStitches") then
-            return "TOOL", "SurgStitches", "Sayatan berlebih -> Stitches"
-        end
-        if bleed >= 2 and inc > 0 and has("SurgClamp") then
-            return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
-        end
-        if vis >= 1 and has("SurgSponge") then
-            return "TOOL", "SurgSponge", "Bersihkan darah -> Sponge"
+            return nil, nil, "Butuh Surgical Stitches (habis)!"
         end
         if dirt >= 2 and has("SurgAntiseptic") then
-            return "TOOL", "SurgAntiseptic", "Sterilisasi -> Antiseptic"
+            return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic"
         end
-        if (rate >= 1 or temp > 102.0) then
+        if (rate >= 1 or temp > 100.4) then
             if not labKitDone and has("SurgLabKit") then
-                return "TOOL", "SurgLabKit", "Tes lab demam -> Lab Kit"
+                return "TOOL", "SurgLabKit", "Lab Kit akhir"
             elseif has("SurgAntibiotics") then
-                return "TOOL", "SurgAntibiotics", "Turunkan suhu -> Antibiotics"
+                return "TOOL", "SurgAntibiotics", "Antibiotics akhir"
             end
         end
-        if blood <= 45 and has("SurgTransfusion") then
-            return "TOOL", "SurgTransfusion", "Kuatkan nadi -> Transfusion"
+        if vis >= 1 and has("SurgSponge") then
+            return "TOOL", "SurgSponge", "Sponge akhir"
         end
-
-        return nil, nil, "Menunggu / tidak ada aksi cocok"
+        return nil, nil, "Menunggu operasi selesai..."
     end
 
-    local function handleSurgeryResultState(st)
-        if not st then return false end
-        if st.result == nil and st.active ~= false then return false end
-        if not countedResultForOpen then
-            countedResultForOpen = true
-            if st.result == "success" then
-                surgStats.success += 1
-                Shared.surgStatus("Operasi SUKSES! (Skill " .. tostring(math.floor(tonumber(st.skill) or 0)) .. "/100)")
-            else
-                surgStats.fail += 1
-                Shared.surgStatus("Operasi GAGAL: " .. tostring(st.log or "Selesai"))
+    -- 8. Cek Ultrasound jika tulang belum diketahui
+    if not hasUltrasound then
+        if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek tulang -> Ultrasound" end
+        return nil, nil, "Butuh Surgical Ultrasound (habis)!"
+    end
+
+    -- 9. Tempat operasi kotor (Unclean / Unsanitary) sebelum memotong
+    if dirt >= 2 and has("SurgAntiseptic") then
+        return "TOOL", "SurgAntiseptic", "Area kotor -> Antiseptic"
+    end
+
+    -- 10. Tulang hancur (Shattered) butuh sayatan lalu Pins
+    if shattered > 0 then
+        if inc == 0 then
+            if not isAsleep then
+                if not nearComa and has("SurgAnesthetic") then
+                    return "TOOL", "SurgAnesthetic", "Bius sebelum Scalpel -> Anesthetic"
+                end
+                return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic (habis)!"
             end
-            Shared.updateSurgStats()
+            if has("SurgScalpel") then return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel" end
+            return nil, nil, "Butuh Surgical Scalpel (habis)!"
+        elseif has("SurgPins") then
+            return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins"
+        else
+            return nil, nil, "Butuh Surgical Pins (habis)!"
         end
-        surgSessionOpen = false
-        surgState = nil
-        if Surg.autoClose then
-            hideGameSurgeryUI()
-        end
-        return true
     end
 
-    local function findNearbySurgE()
-        if not (BlockConfig and WorldGrid) then return nil end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then return nil end
-        local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
-        local dir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-        local offsets = {
-            { dir, 0 }, { -dir, 0 }, { 0, 0 }, { 0, 1 }, { 0, -1 }, { dir, 1 }, { dir, -1 }
-        }
-        for _, off in ipairs(offsets) do
-            local tx, ty = cx + off[1], cy + off[2]
-            if BlockConfig.InBounds(tx, ty) and WorldGrid.get(tx, ty, false) == "SurgE" then
-                return tx, ty
+    -- 11. Tulang patah (Broken) -> Splint
+    if broken > 0 then
+        if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
+        return nil, nil, "Butuh Surgical Splint (habis)!"
+    end
+
+    -- 12. Masih butuh sayatan (inc < needInc)
+    if needInc ~= nil and inc < needInc then
+        if not isAsleep then
+            if not nearComa and has("SurgAnesthetic") then
+                return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
             end
+            return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic (habis)!"
         end
-        return nil
+        if has("SurgScalpel") then
+            return "TOOL", "SurgScalpel", string.format("Sayatan (%d/%d) -> Scalpel", inc, needInc)
+        end
+        return nil, nil, "Butuh Surgical Scalpel (habis)!"
     end
 
-    task.spawn(function()
-        while alive do
-            if Surg.autoSolve or Surg.autoWrench then
-                task.wait(0.06)
-                local now = os.clock()
+    -- 13. Siap FIX IT!
+    if canFix then
+        if not isAsleep and not nearComa and has("SurgAnesthetic") then
+            return "TOOL", "SurgAnesthetic", "Bius sebelum FIX IT -> Anesthetic"
+        end
+        return "FIX", nil, "Kondisi siap -> FIX IT!"
+    end
 
-                if not surgSessionOpen and not Surg.autoWrench then
-                    local snap = readSurgeryUISnapshot(false)
-                    if snap then
-                        local req = LocalPlayer:GetAttribute("SurgeryRequest")
-                        if typeof(req) == "string" then
-                            local gxS, gyS = string.match(req, "^(%-?%d+),(%-?%d+),")
-                            if gxS and gyS then
-                                surgGx, surgGy = tonumber(gxS), tonumber(gyS)
-                                surgUid = tonumber(string.match(req, ",u(%d+)$"))
-                                surgState = uiSnapshotToState(snap)
-                                if surgState then
-                                    surgSessionOpen = true
-                                    countedResultForOpen = false
-                                    refreshSurgBackpack()
-                                end
+    -- 14. Kondisi pendukung jika FIX belum terbuka
+    if inc > (needInc or 0) and has("SurgStitches") then
+        return "TOOL", "SurgStitches", "Sayatan berlebih -> Stitches"
+    end
+    if bleed >= 2 and inc > 0 and has("SurgClamp") then
+        return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
+    end
+    if dirt >= 1 and has("SurgAntiseptic") then
+        return "TOOL", "SurgAntiseptic", "Sterilisasi -> Antiseptic"
+    end
+    if rate >= 1 or temp > 100.4 then
+        if not labKitDone and has("SurgLabKit") then
+            return "TOOL", "SurgLabKit", "Tes lab demam -> Lab Kit"
+        elseif has("SurgAntibiotics") then
+            return "TOOL", "SurgAntibiotics", "Turunkan suhu -> Antibiotics"
+        end
+    end
+    if vis >= 1 and has("SurgSponge") then
+        return "TOOL", "SurgSponge", "Bersihkan darah -> Sponge"
+    end
+    if blood <= 45 and has("SurgTransfusion") then
+        return "TOOL", "SurgTransfusion", "Kuatkan nadi -> Transfusion"
+    end
+
+    return nil, nil, "Menunggu / tidak ada aksi cocok"
+end
+
+local function handleSurgeryResultState(st)
+    if not st then return false end
+    if st.result == nil and st.active ~= false then return false end
+    if not countedResultForOpen then
+        countedResultForOpen = true
+        if st.result == "success" then
+            surgStats.success += 1
+            surgStatus("Operasi SUKSES! (Skill " .. tostring(math.floor(tonumber(st.skill) or 0)) .. "/100)")
+        else
+            surgStats.fail += 1
+            surgStatus("Operasi GAGAL: " .. tostring(st.log or "Selesai"))
+        end
+        updateSurgStats()
+    end
+    surgSessionOpen = false
+    surgState = nil
+    if Surg.autoClose then
+        hideGameSurgeryUI()
+    end
+    return true
+end
+
+local lastWrenchAttempt = 0
+local function findNearbySurgE()
+    if not (BlockConfig and WorldGrid) then return nil end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+    local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+    local dir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+    local offsets = {
+        { dir, 0 }, { -dir, 0 }, { 0, 0 }, { 0, 1 }, { 0, -1 }, { dir, 1 }, { dir, -1 }
+    }
+    for _, off in ipairs(offsets) do
+        local tx, ty = cx + off[1], cy + off[2]
+        if BlockConfig.InBounds(tx, ty) and WorldGrid.get(tx, ty, false) == "SurgE" then
+            return tx, ty
+        end
+    end
+    return nil
+end
+
+task.spawn(function()
+    while alive do
+        if Surg.autoSolve or Surg.autoWrench then
+            task.wait(0.06)
+            local now = os.clock()
+
+            if not surgSessionOpen and not Surg.autoWrench then
+                local snap = readSurgeryUISnapshot(false)
+                if snap then
+                    local req = LocalPlayer:GetAttribute("SurgeryRequest")
+                    if typeof(req) == "string" then
+                        local gxS, gyS = string.match(req, "^(%-?%d+),(%-?%d+),")
+                        if gxS and gyS then
+                            surgGx, surgGy = tonumber(gxS), tonumber(gyS)
+                            surgUid = tonumber(string.match(req, ",u(%d+)$"))
+                            surgState = uiSnapshotToState(snap)
+                            if surgState then
+                                surgSessionOpen = true
+                                countedResultForOpen = false
+                                refreshSurgBackpack()
                             end
                         end
                     end
                 end
+            end
 
-                if surgSessionOpen and Surg.autoSolve then
-                    hideGameSurgeryUI()
+            if surgSessionOpen and Surg.autoSolve then
+                hideGameSurgeryUI()
 
-                    if not surgState then
-                        local snap = readSurgeryUISnapshot(true)
-                        if snap then
-                            local parsed = uiSnapshotToState(snap)
-                            if parsed then
-                                surgState = parsed
-                                Shared.surgInfo(formatSurgInfo(surgState))
-                            elseif snap.log ~= "" and snap.log ~= "Preparing the operating table..." then
-                                Shared.surgStatus(snap.log)
-                                surgSessionOpen = false
-                            elseif (now - lastSurgOpenedAt) > 2.5 then
-                                Shared.surgStatus("Timeout persiapan meja operasi")
-                                surgSessionOpen = false
-                            else
-                                Shared.surgStatus("Menyiapkan meja operasi...")
-                            end
-                        elseif (now - lastSurgOpenedAt) > 2.0 then
+                if not surgState then
+                    local snap = readSurgeryUISnapshot(true)
+                    if snap then
+                        local parsed = uiSnapshotToState(snap)
+                        if parsed then
+                            surgState = parsed
+                            surgInfo(formatSurgInfo(surgState))
+                        elseif snap.log ~= "" and snap.log ~= "Preparing the operating table..." then
+                            surgStatus(snap.log)
                             surgSessionOpen = false
+                        elseif (now - lastSurgOpenedAt) > 2.5 then
+                            surgStatus("Timeout persiapan meja operasi")
+                            surgSessionOpen = false
+                        else
+                            surgStatus("Menyiapkan meja operasi...")
                         end
-                    elseif surgState.result ~= nil or surgState.active == false then
-                        handleSurgeryResultState(surgState)
-                    elseif (now - lastSurgActionAt) >= Surg.delay then
-                        local kind, tid, reason = chooseSurgeryToolFromState(surgState)
-                        if kind == "FIX" or (kind == "TOOL" and tid) then
-                            if not SurgeryAction then
-                                Shared.surgStatus("Remote SurgeryAction tidak ditemukan")
-                                surgSessionOpen = false
+                    elseif (now - lastSurgOpenedAt) > 2.0 then
+                        surgSessionOpen = false
+                    end
+                elseif surgState.result ~= nil or surgState.active == false then
+                    handleSurgeryResultState(surgState)
+                elseif (now - lastSurgActionAt) >= Surg.delay then
+                    local kind, tid, reason = chooseSurgeryToolFromState(surgState)
+                    if kind == "FIX" or (kind == "TOOL" and tid) then
+                        if not SurgeryAction then
+                            surgStatus("Remote SurgeryAction tidak ditemukan")
+                            surgSessionOpen = false
+                        else
+                            lastSurgActionAt = now
+                            surgStatus(reason)
+                            local ok, res
+                            if kind == "FIX" then
+                                ok, res = pcall(function()
+                                    return SurgeryAction:InvokeServer("Fix", surgGx, surgGy)
+                                end)
                             else
-                                lastSurgActionAt = now
-                                Shared.surgStatus(reason)
-                                local ok, res
-                                if kind == "FIX" then
-                                    ok, res = pcall(function()
-                                        return SurgeryAction:InvokeServer("Fix", surgGx, surgGy)
-                                    end)
-                                else
-                                    ok, res = pcall(function()
-                                        return SurgeryAction:InvokeServer("Tool", surgGx, surgGy, tid)
-                                    end)
-                                end
+                                ok, res = pcall(function()
+                                    return SurgeryAction:InvokeServer("Tool", surgGx, surgGy, tid)
+                                end)
+                            end
 
-                                if ok and typeof(res) == "table" then
-                                    if res.state then
-                                        surgState = res.state
-                                        Shared.surgInfo(formatSurgInfo(surgState))
+                            if ok and typeof(res) == "table" then
+                                if res.state then
+                                    surgState = res.state
+                                    surgInfo(formatSurgInfo(surgState))
+                                end
+                                if res.ok then
+                                    surgFailStreak = 0
+                                    surgStats.actions += 1
+                                    updateSurgStats()
+                                    if kind == "TOOL" and tid == "SurgLabKit" then
+                                        labKitDone = true
+                                    elseif kind == "TOOL" and tid and surgBackpack[tid] then
+                                        surgBackpack[tid] = math.max(0, surgBackpack[tid] - 1)
                                     end
-                                    local logLower = string.lower(tostring((res.state and res.state.log) or res.message or ""))
-                                    if string.find(logLower, "slow", 1, true) then
-                                        Shared.surgStatus("Slow down doctor, jeda sebentar...")
-                                        lastSurgActionAt = os.clock() + 0.8
-                                        task.wait(0.8)
-                                    elseif res.ok then
-                                        surgFailStreak = 0
-                                        surgStats.actions += 1
-                                        Shared.updateSurgStats()
-                                        if kind == "TOOL" and tid == "SurgLabKit" then
-                                            labKitDone = true
-                                        elseif kind == "TOOL" and tid and surgBackpack[tid] then
-                                            surgBackpack[tid] = math.max(0, surgBackpack[tid] - 1)
-                                        end
-                                        if surgState and (surgState.result ~= nil or surgState.active == false) then
-                                            handleSurgeryResultState(surgState)
-                                        end
-                                    else
-                                        surgFailStreak += 1
-                                        local msg = tostring(res.message or "Aksi ditolak server")
-                                        if string.find(string.lower(msg), "lab", 1, true) then
-                                            labKitDone = false
-                                        end
-                                        Shared.surgStatus(msg)
-                                        refreshSurgBackpack()
-                                        if surgFailStreak >= 5 then
-                                            surgSessionOpen = false
-                                            surgState = nil
-                                        else
-                                            task.wait(0.45)
-                                        end
+                                    if surgState and (surgState.result ~= nil or surgState.active == false) then
+                                        handleSurgeryResultState(surgState)
                                     end
                                 else
                                     surgFailStreak += 1
-                                    Shared.surgStatus("Gagal menghubungi SurgeryAction")
-                                    if surgFailStreak >= 4 then
+                                    local msg = tostring(res.message or "Aksi ditolak server")
+                                    if string.find(string.lower(msg), "lab", 1, true) then
+                                        labKitDone = false
+                                    end
+                                    surgStatus(msg)
+                                    refreshSurgBackpack()
+                                    if surgFailStreak >= 5 then
                                         surgSessionOpen = false
                                         surgState = nil
                                     else
-                                        task.wait(0.45)
+                                        task.wait(0.35)
                                     end
                                 end
-                            end
-                        elseif reason then
-                            Shared.surgStatus(reason)
-                            task.wait(0.25)
-                        end
-                    end
-                elseif not surgSessionOpen and Surg.autoWrench and not (BP.autoBreak or BP.autoPlace) and (now - lastWrenchAttempt) >= 1.1 then
-                    local tx, ty = findNearbySurgE()
-                    if tx and ty then
-                        lastWrenchAttempt = now
-                        refreshSurgBackpack()
-                        Shared.surgStatus("Membuka Surg-E...")
-                        if SurgeryAction then
-                            local ok, res = pcall(function()
-                                return SurgeryAction:InvokeServer("Start", tx, ty)
-                            end)
-                            if ok and typeof(res) == "table" then
-                                if res.ok and res.state then
-                                    surgGx, surgGy, surgUid = tx, ty, nil
-                                    surgState = res.state
-                                    surgSessionOpen = true
-                                    labKitDone = (res.state.lab == true)
-                                    countedResultForOpen = false
-                                    surgFailStreak = 0
-                                    lastSurgOpenedAt = os.clock()
-                                    lastSurgActionAt = os.clock()
-                                    Shared.surgInfo(formatSurgInfo(surgState))
-                                    Shared.surgStatus("Surg-E siap, mulai operasi...")
+                            else
+                                surgFailStreak += 1
+                                surgStatus("Gagal menghubungi SurgeryAction")
+                                if surgFailStreak >= 4 then
+                                    surgSessionOpen = false
+                                    surgState = nil
                                 else
-                                    Shared.surgStatus(tostring(res.message or "Surg-E belum bisa dipakai (cooldown/malpractice)"))
-                                    task.wait(0.6)
+                                    task.wait(0.35)
                                 end
                             end
-                        elseif Shared.ensureWrenchTool and Shared.ensureWrenchTool() then
-                            local okAim, pos = Shared.aimAt(tx, ty)
-                            if okAim then
-                                Input.sendMouseRaw(true, pos.X, pos.Y)
-                                task.wait(0.05)
-                                Input.sendMouseRaw(false, pos.X, pos.Y)
+                        end
+                    elseif reason then
+                        surgStatus(reason)
+                        task.wait(0.25)
+                    end
+                end
+            elseif not surgSessionOpen and Surg.autoWrench and not (BP.autoBreak or BP.autoPlace) and (now - lastWrenchAttempt) >= 1.1 then
+                local tx, ty = findNearbySurgE()
+                if tx and ty then
+                    lastWrenchAttempt = now
+                    refreshSurgBackpack()
+                    surgStatus("Membuka Surg-E...")
+                    if SurgeryAction then
+                        local ok, res = pcall(function()
+                            return SurgeryAction:InvokeServer("Start", tx, ty)
+                        end)
+                        if ok and typeof(res) == "table" then
+                            if res.ok and res.state then
+                                surgGx, surgGy, surgUid = tx, ty, nil
+                                surgState = res.state
+                                surgSessionOpen = true
+                                labKitDone = (res.state.lab == true)
+                                countedResultForOpen = false
+                                surgFailStreak = 0
+                                lastSurgOpenedAt = os.clock()
+                                lastSurgActionAt = os.clock()
+                                surgInfo(formatSurgInfo(surgState))
+                                surgStatus("Surg-E siap, mulai operasi...")
+                            else
+                                surgStatus(tostring(res.message or "Surg-E belum bisa dipakai (cooldown/malpractice)"))
+                                task.wait(0.6)
                             end
                         end
-                    else
-                        Shared.surgStatus("Berdiri di dekat Surg-E (jarak 1 tile)")
+                    elseif ensureWrenchTool() then
+                        local okAim, pos = aimAt(tx, ty)
+                        if okAim then
+                            sendMouseRaw(true, pos.X, pos.Y)
+                            task.wait(0.05)
+                            sendMouseRaw(false, pos.X, pos.Y)
+                        end
                     end
-                elseif not surgSessionOpen then
-                    Shared.surgStatus("Menunggu kamu Wrench pasien / Surg-E...")
+                else
+                    surgStatus("Berdiri di dekat Surg-E (jarak 1 tile)")
                 end
-            else
-                task.wait(0.15)
+            elseif not surgSessionOpen then
+                surgStatus("Menunggu kamu Wrench pasien / Surg-E...")
             end
-        end
-    end)
-
-    function Shared.setSurgDelay(val)
-        Surg.delay = math.clamp(math.floor(val * 20 + 0.5) / 20, 0.25, 1.50)
-        if Shared.surgDelayLabel then
-            Shared.surgDelayLabel.Text = string.format("%.2fs", Surg.delay)
+        else
+            task.wait(0.15)
         end
     end
-
-    table.insert(CleanupList, function()
-        surgSessionOpen = false
-    end)
-end
+end)
 
 ------------------------------------------------------------
 -- 7. Cleanup total
 ------------------------------------------------------------
 local function cleanup()
     alive = false
-    for _, fn in ipairs(CleanupList) do
-        pcall(fn)
-    end
+    castJob = nil
+    surgSessionOpen = false
+    unlockAnchor()
+    pcall(bpReleaseAll)
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
-    if Shared.ui then
-        pcall(function() Shared.ui:Destroy() end)
+    if reelHolding or fishDown then
+        pcall(fishMouseUp)
+    end
+    if ui then
+        pcall(function() ui:Destroy() end)
     end
     env.AutoHubCleanup = nil
 end
@@ -1955,62 +1865,84 @@ env.AutoHubCleanup = cleanup
 ------------------------------------------------------------
 -- 8. Modern UI Builder (3 Tabs)
 ------------------------------------------------------------
-do
-    local THEME = {
-        bg = Color3.fromRGB(18, 20, 27),
-        headerTop = Color3.fromRGB(28, 32, 44),
-        headerBot = Color3.fromRGB(20, 23, 32),
-        card = Color3.fromRGB(27, 30, 40),
-        cardHover = Color3.fromRGB(34, 38, 50),
-        inset = Color3.fromRGB(14, 16, 22),
-        border = Color3.fromRGB(52, 58, 76),
-        accent = Color3.fromRGB(92, 130, 255),
-        green = Color3.fromRGB(34, 197, 94),
-        greenSoft = Color3.fromRGB(134, 239, 172),
-        offTrack = Color3.fromRGB(62, 68, 86),
-        text = Color3.fromRGB(240, 243, 250),
-        muted = Color3.fromRGB(148, 156, 178),
-        btn = Color3.fromRGB(45, 51, 68),
-        red = Color3.fromRGB(220, 74, 74),
-    }
+local THEME = {
+    bg = Color3.fromRGB(18, 20, 27),
+    headerTop = Color3.fromRGB(28, 32, 44),
+    headerBot = Color3.fromRGB(20, 23, 32),
+    card = Color3.fromRGB(27, 30, 40),
+    cardHover = Color3.fromRGB(34, 38, 50),
+    inset = Color3.fromRGB(14, 16, 22),
+    border = Color3.fromRGB(52, 58, 76),
+    accent = Color3.fromRGB(92, 130, 255),
+    green = Color3.fromRGB(34, 197, 94),
+    greenSoft = Color3.fromRGB(134, 239, 172),
+    offTrack = Color3.fromRGB(62, 68, 86),
+    text = Color3.fromRGB(240, 243, 250),
+    muted = Color3.fromRGB(148, 156, 178),
+    btn = Color3.fromRGB(45, 51, 68),
+    red = Color3.fromRGB(220, 74, 74),
+}
 
-    local function addCorner(obj, px)
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, px)
-        c.Parent = obj
-        return c
+local function addCorner(obj, px)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, px)
+    c.Parent = obj
+    return c
+end
+
+local function addStroke(obj, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Color = color or THEME.border
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.Parent = obj
+    return s
+end
+
+local function setSlot(n)
+    BP.slot = math.clamp(n, 2, 9)
+    slotChosen = false
+    if slotLabel then slotLabel.Text = tostring(BP.slot) end
+end
+
+local function setWidth(n)
+    local maxW = 2
+    if BlockConfig and type(BlockConfig.ActionRange) == "number" then
+        maxW = math.clamp(BlockConfig.ActionRange, 1, 2)
     end
+    BP.width = math.clamp(n, 1, maxW)
+    lastOccs = nil
+    if widthLabel then widthLabel.Text = BP.width .. " tile" end
+end
 
-    local function addStroke(obj, color, thickness, transparency)
-        local s = Instance.new("UIStroke")
-        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-        s.Color = color or THEME.border
-        s.Thickness = thickness or 1
-        s.Transparency = transparency or 0
-        s.Parent = obj
-        return s
+local function setSurgDelay(val)
+    Surg.delay = math.clamp(math.floor(val * 20 + 0.5) / 20, 0.05, 1.00)
+    if surgDelayLabel then
+        surgDelayLabel.Text = string.format("%.2fs", Surg.delay)
     end
+end
 
-    local function refreshBreakModeBtn()
-        local b = Shared.breakModeBtn
-        if not b then return end
-        if BP.mode == "TURBO" then
-            b.Text = "Turbo (Direct Remote)"
-            b.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
-        elseif BP.mode == "LEGIT" then
-            b.Text = "Legit (Auto F -> Klik)"
-            b.BackgroundColor3 = THEME.btn
-        else
-            b.Text = "Klik Kiri (Slot 1)"
-            b.BackgroundColor3 = THEME.btn
-        end
+local function refreshBreakModeBtn()
+    if not breakModeBtn then return end
+    if BP.mode == "TURBO" then
+        breakModeBtn.Text = "Turbo (Direct Remote)"
+        breakModeBtn.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
+    elseif BP.mode == "LEGIT" then
+        breakModeBtn.Text = "Legit (Auto F -> Klik)"
+        breakModeBtn.BackgroundColor3 = THEME.btn
+    else
+        breakModeBtn.Text = "Klik Kiri (Slot 1)"
+        breakModeBtn.BackgroundColor3 = THEME.btn
     end
+end
 
+local function buildUI()
     local parent
     pcall(function() if gethui then parent = gethui() end end)
     if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
 
-    local ui = Instance.new("ScreenGui")
+    ui = Instance.new("ScreenGui")
     ui.Name = "GrowtopiaAutoHub"
     ui.ResetOnSpawn = false
     ui.DisplayOrder = 999
@@ -2018,7 +1950,6 @@ do
     if not pcall(function() ui.Parent = parent end) then
         ui.Parent = LocalPlayer:WaitForChild("PlayerGui")
     end
-    Shared.ui = ui
 
     local FULL_W, FULL_H = 348, 476
     local main = Instance.new("Frame")
@@ -2158,9 +2089,9 @@ do
     end
 
     local btnTabBP, btnTabFish, btnTabSurg
-    btnTabBP, Shared.bpTabBadge = makeTabBtn("BP", "Break & Place", 0, 0.333)
-    btnTabFish, Shared.fishTabBadge = makeTabBtn("FISH", "Auto Fish", 0.333, 0.333)
-    btnTabSurg, Shared.surgTabBadge = makeTabBtn("SURG", "Auto Surgery", 0.666, 0.334)
+    btnTabBP, bpTabBadge = makeTabBtn("BP", "Break & Place", 0, 0.333)
+    btnTabFish, fishTabBadge = makeTabBtn("FISH", "Auto Fish", 0.333, 0.333)
+    btnTabSurg, surgTabBadge = makeTabBtn("SURG", "Auto Surgery", 0.666, 0.334)
 
     local function switchTab(id)
         pageBP.Visible = (id == "BP")
@@ -2241,7 +2172,7 @@ do
         card.MouseButton1Click:Connect(function()
             tbl[key] = not tbl[key]
             refresh(false)
-            Shared.refreshTabBadges()
+            refreshTabBadges()
             if onChange then onChange(tbl[key]) end
         end)
     end
@@ -2294,43 +2225,32 @@ do
         return valLbl
     end
 
-    local function makeStatusBox(parentFrame, y, h)
-        local box = Instance.new("Frame")
-        box.Position = UDim2.fromOffset(12, y)
-        box.Size = UDim2.new(1, -24, 0, h)
-        box.BackgroundColor3 = THEME.inset
-        box.Parent = parentFrame
-        addCorner(box, 9)
-        addStroke(box, THEME.border, 1, 0.35)
-        return box
-    end
-
-    local function makeBoxLabel(box, y, h, size, col, bold, wrapped)
-        local l = Instance.new("TextLabel")
-        l.BackgroundTransparency = 1
-        l.Position = UDim2.fromOffset(10, y)
-        l.Size = UDim2.new(1, -20, 0, h)
-        l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
-        l.TextSize = size
-        l.TextColor3 = col
-        l.TextXAlignment = Enum.TextXAlignment.Left
-        l.TextYAlignment = wrapped and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center
-        l.TextWrapped = wrapped == true
-        l.TextTruncate = wrapped and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd
-        l.Parent = box
-        return l
-    end
-
     --------------------------------------------------------
     -- TAB 1: BREAK & PLACE
     --------------------------------------------------------
-    makeSwitchCard(pageBP, 2, "Auto Break", BP, "autoBreak", nil, Shared.bpOnBreakToggle)
-    makeSwitchCard(pageBP, 46, "Auto Place", BP, "autoPlace", nil, Shared.bpOnPlaceToggle)
+    makeSwitchCard(pageBP, 2, "Auto Break", BP, "autoBreak", nil, function(on)
+        if on then
+            autoStage = 1
+            breakStallStart = 0
+            if not anchorLocked then lockAnchorNow() end
+        elseif not BP.autoPlace then
+            unlockAnchor()
+        end
+    end)
+    makeSwitchCard(pageBP, 46, "Auto Place", BP, "autoPlace", nil, function(on)
+        if on then
+            slotChosen = false
+            placePhaseStart = 0
+            if not anchorLocked then lockAnchorNow() end
+        elseif not BP.autoBreak then
+            unlockAnchor()
+        end
+    end)
 
-    Shared.slotLabel = makeStepperCard(pageBP, 90, "Slot Hotbar Blok", function(d) Shared.setSlot(BP.slot + d) end)
-    Shared.widthLabel = makeStepperCard(pageBP, 130, "Lebar Jangkauan", function(d) Shared.setWidth(BP.width + d) end)
-    Shared.setSlot(BP.slot)
-    Shared.setWidth(BP.width)
+    slotLabel = makeStepperCard(pageBP, 90, "Slot Hotbar Blok", function(d) setSlot(BP.slot + d) end)
+    widthLabel = makeStepperCard(pageBP, 130, "Lebar Jangkauan", function(d) setWidth(BP.width + d) end)
+    setSlot(BP.slot)
+    setWidth(BP.width)
 
     local dirCard = Instance.new("Frame")
     dirCard.Position = UDim2.fromOffset(12, 170)
@@ -2351,16 +2271,29 @@ do
     dirLbl.TextXAlignment = Enum.TextXAlignment.Left
     dirLbl.Parent = dirCard
 
-    Shared.dirBtn = Instance.new("TextButton")
-    Shared.dirBtn.Position = UDim2.new(0, 88, 0.5, -12)
-    Shared.dirBtn.Size = UDim2.new(1, -154, 0, 24)
-    Shared.dirBtn.Font = Enum.Font.GothamBold
-    Shared.dirBtn.TextSize = 11
-    Shared.dirBtn.TextColor3 = THEME.text
-    Shared.dirBtn.Parent = dirCard
-    addCorner(Shared.dirBtn, 6)
-    Shared.refreshDirBtn()
-    Shared.dirBtn.MouseButton1Click:Connect(Shared.bpToggleDir)
+    dirBtn = Instance.new("TextButton")
+    dirBtn.Position = UDim2.new(0, 88, 0.5, -12)
+    dirBtn.Size = UDim2.new(1, -154, 0, 24)
+    dirBtn.Font = Enum.Font.GothamBold
+    dirBtn.TextSize = 11
+    dirBtn.TextColor3 = THEME.text
+    dirBtn.Parent = dirCard
+    addCorner(dirBtn, 6)
+    refreshDirBtn()
+    dirBtn.MouseButton1Click:Connect(function()
+        if anchorLocked then
+            lockedDir = (lockedDir == 1) and -1 or 1
+            manualDir = lockedDir
+            bpReleaseAll()
+        else
+            if manualDir == nil then manualDir = 1
+            elseif manualDir == 1 then manualDir = -1
+            else manualDir = nil end
+            lockedDir = manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
+        end
+        refreshDirBtn()
+        refreshBPInfo()
+    end)
 
     local reLockBtn = Instance.new("TextButton")
     reLockBtn.Position = UDim2.new(1, -62, 0.5, -12)
@@ -2372,7 +2305,11 @@ do
     reLockBtn.TextColor3 = THEME.text
     reLockBtn.Parent = dirCard
     addCorner(reLockBtn, 6)
-    reLockBtn.MouseButton1Click:Connect(Shared.bpReLock)
+    reLockBtn.MouseButton1Click:Connect(function()
+        lockAnchorNow()
+        bpReleaseAll()
+        bpStatus("Posisi baru dikunci di sekitar karakter")
+    end)
 
     local modeCard = Instance.new("Frame")
     modeCard.Position = UDim2.fromOffset(12, 210)
@@ -2393,58 +2330,151 @@ do
     modeLbl.TextXAlignment = Enum.TextXAlignment.Left
     modeLbl.Parent = modeCard
 
-    Shared.breakModeBtn = Instance.new("TextButton")
-    Shared.breakModeBtn.Position = UDim2.new(0, 92, 0.5, -12)
-    Shared.breakModeBtn.Size = UDim2.new(1, -100, 0, 24)
-    Shared.breakModeBtn.Font = Enum.Font.GothamBold
-    Shared.breakModeBtn.TextSize = 11
-    Shared.breakModeBtn.TextColor3 = THEME.text
-    Shared.breakModeBtn.Parent = modeCard
-    addCorner(Shared.breakModeBtn, 6)
+    breakModeBtn = Instance.new("TextButton")
+    breakModeBtn.Position = UDim2.new(0, 92, 0.5, -12)
+    breakModeBtn.Size = UDim2.new(1, -100, 0, 24)
+    breakModeBtn.Font = Enum.Font.GothamBold
+    breakModeBtn.TextSize = 11
+    breakModeBtn.TextColor3 = THEME.text
+    breakModeBtn.Parent = modeCard
+    addCorner(breakModeBtn, 6)
     refreshBreakModeBtn()
-    Shared.breakModeBtn.MouseButton1Click:Connect(function()
-        Shared.bpCycleMode()
+    breakModeBtn.MouseButton1Click:Connect(function()
+        if BP.mode == "TURBO" then BP.mode = "LEGIT"
+        elseif BP.mode == "LEGIT" then BP.mode = "CLICK"
+        else BP.mode = "TURBO" end
+        autoStage = 1
+        breakStallStart = 0
+        punchSet(false)
+        stopPlacing()
+        stopClickBreak()
         refreshBreakModeBtn()
-        Shared.refreshBPInfo()
+        refreshBPInfo()
     end)
 
-    local bpBox = makeStatusBox(pageBP, 252, 92)
-    Shared.bpStatusLabel = makeBoxLabel(bpBox, 8, 36, 12, THEME.text, false, true)
-    Shared.bpInfoLabel = makeBoxLabel(bpBox, 48, 16, 11, THEME.accent, false, false)
-    Shared.bpStatsLabel = makeBoxLabel(bpBox, 68, 16, 12, THEME.greenSoft, true, false)
+    local bpBox = Instance.new("Frame")
+    bpBox.Position = UDim2.fromOffset(12, 252)
+    bpBox.Size = UDim2.new(1, -24, 0, 92)
+    bpBox.BackgroundColor3 = THEME.inset
+    bpBox.Parent = pageBP
+    addCorner(bpBox, 9)
+    addStroke(bpBox, THEME.border, 1, 0.35)
 
-    local bpHint = makeBoxLabel(pageBP, 348, 26, 11, THEME.muted, false, true)
+    bpStatusLabel = Instance.new("TextLabel")
+    bpStatusLabel.BackgroundTransparency = 1
+    bpStatusLabel.Position = UDim2.fromOffset(10, 8)
+    bpStatusLabel.Size = UDim2.new(1, -20, 0, 36)
+    bpStatusLabel.Font = Enum.Font.Gotham
+    bpStatusLabel.TextSize = 12
+    bpStatusLabel.TextColor3 = THEME.text
+    bpStatusLabel.TextWrapped = true
+    bpStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bpStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    bpStatusLabel.Parent = bpBox
+
+    bpInfoLabel = Instance.new("TextLabel")
+    bpInfoLabel.BackgroundTransparency = 1
+    bpInfoLabel.Position = UDim2.fromOffset(10, 48)
+    bpInfoLabel.Size = UDim2.new(1, -20, 0, 16)
+    bpInfoLabel.Font = Enum.Font.Gotham
+    bpInfoLabel.TextSize = 11
+    bpInfoLabel.TextColor3 = THEME.accent
+    bpInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bpInfoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    bpInfoLabel.Parent = bpBox
+
+    bpStatsLabel = Instance.new("TextLabel")
+    bpStatsLabel.BackgroundTransparency = 1
+    bpStatsLabel.Position = UDim2.fromOffset(10, 68)
+    bpStatsLabel.Size = UDim2.new(1, -20, 0, 16)
+    bpStatsLabel.Font = Enum.Font.GothamBold
+    bpStatsLabel.TextSize = 12
+    bpStatsLabel.TextColor3 = THEME.greenSoft
+    bpStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bpStatsLabel.Parent = bpBox
+
+    local bpHint = Instance.new("TextLabel")
+    bpHint.BackgroundTransparency = 1
     bpHint.Position = UDim2.fromOffset(14, 348)
     bpHint.Size = UDim2.new(1, -28, 0, 26)
+    bpHint.Font = Enum.Font.Gotham
+    bpHint.TextSize = 11
+    bpHint.TextColor3 = THEME.muted
+    bpHint.TextWrapped = true
+    bpHint.TextXAlignment = Enum.TextXAlignment.Left
     bpHint.Text = "Target terkunci di titik awal walau bergerak menjauh. RightCtrl: hide/show UI."
+    bpHint.Parent = pageBP
 
     --------------------------------------------------------
     -- TAB 2: AUTO FISH
     --------------------------------------------------------
-    makeSwitchCard(pageFish, 2, "Auto Lempar (Perfect)", Fish, "autoCast", Shared.fishToggleRefreshers)
-    makeSwitchCard(pageFish, 44, "Auto Tarik Ikan", Fish, "autoReel", Shared.fishToggleRefreshers)
-    makeSwitchCard(pageFish, 86, "Silent Instant Land", Fish, "instantCatch", Shared.fishToggleRefreshers, function(on)
+    makeSwitchCard(pageFish, 2, "Auto Lempar (Perfect)", Fish, "autoCast", fishToggleRefreshers)
+    makeSwitchCard(pageFish, 44, "Auto Tarik Ikan", Fish, "autoReel", fishToggleRefreshers)
+    makeSwitchCard(pageFish, 86, "Silent Instant Land", Fish, "instantCatch", fishToggleRefreshers, function(on)
         if on and not Fish.autoReel then
             Fish.autoReel = true
-            Shared.refreshFishToggles()
+            refreshFishToggles()
         end
     end)
-    makeSwitchCard(pageFish, 128, "Auto Lempar Ulang", Fish, "autoRecast", Shared.fishToggleRefreshers, function(on)
+    makeSwitchCard(pageFish, 128, "Auto Lempar Ulang", Fish, "autoRecast", fishToggleRefreshers, function(on)
         if on and not Fish.autoCast then
-            Shared.fishStatus("Nyalakan Auto Lempar juga agar lempar ulang jalan")
+            fishStatus("Nyalakan Auto Lempar juga agar lempar ulang jalan")
         end
     end)
 
-    local fishBox = makeStatusBox(pageFish, 174, 108)
-    Shared.fishStatusLabel = makeBoxLabel(fishBox, 10, 48, 12, THEME.text, false, true)
-    Shared.fishStatsLabel = makeBoxLabel(fishBox, 62, 18, 12, THEME.greenSoft, true, false)
-    local fishCfgLbl = makeBoxLabel(fishBox, 84, 16, 11, THEME.accent, false, false)
-    fishCfgLbl.Text = string.format("Batas Perfect: %.2f  |  Toggle UI: RightCtrl", GameMods.PERFECT)
+    local fishBox = Instance.new("Frame")
+    fishBox.Position = UDim2.fromOffset(12, 174)
+    fishBox.Size = UDim2.new(1, -24, 0, 108)
+    fishBox.BackgroundColor3 = THEME.inset
+    fishBox.Parent = pageFish
+    addCorner(fishBox, 9)
+    addStroke(fishBox, THEME.border, 1, 0.35)
 
-    local fishHint = makeBoxLabel(pageFish, 290, 50, 11, THEME.muted, false, true)
+    fishStatusLabel = Instance.new("TextLabel")
+    fishStatusLabel.BackgroundTransparency = 1
+    fishStatusLabel.Position = UDim2.fromOffset(10, 10)
+    fishStatusLabel.Size = UDim2.new(1, -20, 0, 48)
+    fishStatusLabel.Font = Enum.Font.Gotham
+    fishStatusLabel.TextSize = 12
+    fishStatusLabel.TextColor3 = THEME.text
+    fishStatusLabel.TextWrapped = true
+    fishStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    fishStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    fishStatusLabel.Parent = fishBox
+
+    fishStatsLabel = Instance.new("TextLabel")
+    fishStatsLabel.BackgroundTransparency = 1
+    fishStatsLabel.Position = UDim2.fromOffset(10, 62)
+    fishStatsLabel.Size = UDim2.new(1, -20, 0, 18)
+    fishStatsLabel.Font = Enum.Font.GothamBold
+    fishStatsLabel.TextSize = 12
+    fishStatsLabel.TextColor3 = THEME.greenSoft
+    fishStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    fishStatsLabel.Parent = fishBox
+
+    local fishCfgLbl = Instance.new("TextLabel")
+    fishCfgLbl.BackgroundTransparency = 1
+    fishCfgLbl.Position = UDim2.fromOffset(10, 84)
+    fishCfgLbl.Size = UDim2.new(1, -20, 0, 16)
+    fishCfgLbl.Font = Enum.Font.Gotham
+    fishCfgLbl.TextSize = 11
+    fishCfgLbl.TextColor3 = THEME.accent
+    fishCfgLbl.TextXAlignment = Enum.TextXAlignment.Left
+    fishCfgLbl.Text = string.format("Batas Perfect: %.2f  |  Toggle UI: RightCtrl", PERFECT)
+    fishCfgLbl.Parent = fishBox
+
+    local fishHint = Instance.new("TextLabel")
+    fishHint.BackgroundTransparency = 1
     fishHint.Position = UDim2.fromOffset(14, 290)
     fishHint.Size = UDim2.new(1, -28, 0, 50)
+    fishHint.Font = Enum.Font.Gotham
+    fishHint.TextSize = 11
+    fishHint.TextColor3 = THEME.muted
+    fishHint.TextWrapped = true
+    fishHint.TextXAlignment = Enum.TextXAlignment.Left
+    fishHint.TextYAlignment = Enum.TextYAlignment.Top
     fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Silent Instant Land menyembunyikan bar minigame & notif palsu."
+    fishHint.Parent = pageFish
 
     --------------------------------------------------------
     -- TAB 3: AUTO SURGERY
@@ -2453,34 +2483,76 @@ do
     makeSwitchCard(pageSurg, 46, "Auto Close Hasil", Surg, "autoClose")
     makeSwitchCard(pageSurg, 90, "Auto Wrench Surg-E", Surg, "autoWrench")
 
-    Shared.surgDelayLabel = makeStepperCard(pageSurg, 134, "Jeda Antar Tool", function(d)
-        Shared.setSurgDelay(Surg.delay + d * 0.05)
+    surgDelayLabel = makeStepperCard(pageSurg, 134, "Jeda Antar Tool", function(d)
+        setSurgDelay(Surg.delay + d * 0.05)
     end)
-    Shared.setSurgDelay(Surg.delay)
+    setSurgDelay(Surg.delay)
 
-    local surgBox = makeStatusBox(pageSurg, 176, 114)
-    Shared.surgStatusLabel = makeBoxLabel(surgBox, 10, 44, 12, THEME.text, false, true)
-    Shared.surgInfoLabel = makeBoxLabel(surgBox, 58, 16, 11, THEME.accent, false, false)
-    Shared.surgStatsLabel = makeBoxLabel(surgBox, 82, 18, 12, THEME.greenSoft, true, false)
+    local surgBox = Instance.new("Frame")
+    surgBox.Position = UDim2.fromOffset(12, 176)
+    surgBox.Size = UDim2.new(1, -24, 0, 114)
+    surgBox.BackgroundColor3 = THEME.inset
+    surgBox.Parent = pageSurg
+    addCorner(surgBox, 9)
+    addStroke(surgBox, THEME.border, 1, 0.35)
 
-    local surgHint = makeBoxLabel(pageSurg, 298, 58, 11, THEME.muted, false, true)
+    surgStatusLabel = Instance.new("TextLabel")
+    surgStatusLabel.BackgroundTransparency = 1
+    surgStatusLabel.Position = UDim2.fromOffset(10, 10)
+    surgStatusLabel.Size = UDim2.new(1, -20, 0, 44)
+    surgStatusLabel.Font = Enum.Font.Gotham
+    surgStatusLabel.TextSize = 12
+    surgStatusLabel.TextColor3 = THEME.text
+    surgStatusLabel.TextWrapped = true
+    surgStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    surgStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    surgStatusLabel.Parent = surgBox
+
+    surgInfoLabel = Instance.new("TextLabel")
+    surgInfoLabel.BackgroundTransparency = 1
+    surgInfoLabel.Position = UDim2.fromOffset(10, 58)
+    surgInfoLabel.Size = UDim2.new(1, -20, 0, 16)
+    surgInfoLabel.Font = Enum.Font.Gotham
+    surgInfoLabel.TextSize = 11
+    surgInfoLabel.TextColor3 = THEME.accent
+    surgInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+    surgInfoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    surgInfoLabel.Parent = surgBox
+
+    surgStatsLabel = Instance.new("TextLabel")
+    surgStatsLabel.BackgroundTransparency = 1
+    surgStatsLabel.Position = UDim2.fromOffset(10, 82)
+    surgStatsLabel.Size = UDim2.new(1, -20, 0, 18)
+    surgStatsLabel.Font = Enum.Font.GothamBold
+    surgStatsLabel.TextSize = 12
+    surgStatsLabel.TextColor3 = THEME.greenSoft
+    surgStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    surgStatsLabel.Parent = surgBox
+
+    local surgHint = Instance.new("TextLabel")
+    surgHint.BackgroundTransparency = 1
     surgHint.Position = UDim2.fromOffset(14, 298)
     surgHint.Size = UDim2.new(1, -28, 0, 58)
-    surgHint.Text = "Fokus menyembuhkan (tulang, sayatan, fix, jahit). Antiseptic/Antibiotics hanya saat darurat. Jeda default 0.65s anti-slowdown."
+    surgHint.Font = Enum.Font.Gotham
+    surgHint.TextSize = 11
+    surgHint.TextColor3 = THEME.muted
+    surgHint.TextWrapped = true
+    surgHint.TextXAlignment = Enum.TextXAlignment.Left
+    surgHint.TextYAlignment = Enum.TextYAlignment.Top
+    surgHint.Text = "Memakai Direct Remote + membaca state fixed/lab/ultra server. Nyalakan Auto Surgery lalu Wrench pasien, atau nyalakan Auto Wrench di dekat Surg-E."
+    surgHint.Parent = pageSurg
 
-    Shared.updateBPStats()
-    Shared.refreshBPInfo()
-    Shared.bpStatus((GameMods.BlockConfig and GameMods.WorldGrid)
-        and "Siap (Mode Turbo). Posisi & arah dikunci saat ON."
-        or "Modul BlockConfig/WorldGrid tidak terbaca.")
+    updateBPStats()
+    refreshBPInfo()
+    bpStatus((BlockConfig and WorldGrid) and "Siap (Mode Turbo). Posisi & arah dikunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
 
-    Shared.updateFishStats()
-    Shared.fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
+    updateFishStats()
+    fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
 
-    Shared.updateSurgStats()
-    Shared.surgInfo("Pasien: -")
-    Shared.surgStatus("Siap. Nyalakan Auto Surgery lalu Wrench pasien / Surg-E.")
-    Shared.refreshTabBadges()
+    updateSurgStats()
+    surgInfo("Pasien: -")
+    surgStatus("Siap. Nyalakan Auto Surgery lalu Wrench pasien / Surg-E.")
+    refreshTabBadges()
 
     local dragging, dragStart, startPos = false, nil, nil
     header.InputBegan:Connect(function(input)
@@ -2511,4 +2583,5 @@ do
     end))
 end
 
-print("[GrowtopiaAutoHub v3.3] siap dipakai.")
+buildUI()
+print("[GrowtopiaAutoHub v3.2] siap dipakai.")
