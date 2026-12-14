@@ -1,8 +1,8 @@
 --[[
-    GROWTOPIA AUTO HUB v3.1
+    GROWTOPIA AUTO HUB v3.2
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
     - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land)
-    - Tab 3: Auto Surgery (Direct Remote SurgeryAction + AI 13 Tools + Auto Surg-E)
+    - Tab 3: Auto Surgery (Direct Remote SurgeryAction + AI 13 Tools + st.fixed/lab/ultra)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -1216,7 +1216,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 6. ENGINE C: AUTO SURGERY (Direct SurgeryAction Remote + AI 13 Tools)
+-- 6. ENGINE C: AUTO SURGERY (Direct SurgeryAction + st.fixed/lab/ultra)
 ------------------------------------------------------------
 local surgBackpack = {}
 local surgSessionOpen = false
@@ -1376,14 +1376,20 @@ local function uiSnapshotToState(snap)
     local needIncVal = tonumber(string.match(incTxt, "/%s*(%d+)"))
 
     local bonesTxt = b.BONES or ""
+    local isUltra = (bonesTxt ~= "Use Ultrasound")
     local brokenVal, shatteredVal = nil, nil
-    if bonesTxt ~= "Use Ultrasound" then
+    if isUltra then
         brokenVal = tonumber(string.match(bonesTxt, "(%d+)%s*broken")) or 0
         shatteredVal = tonumber(string.match(bonesTxt, "(%d+)%s*shattered")) or 0
     end
 
+    local fixedVal = string.find(string.lower(snap.log or ""), "now close up", 1, true) ~= nil
+
     return {
         active = true,
+        fixed = fixedVal,
+        lab = false,
+        ultra = isUltra,
         canFix = snap.canFix,
         diag = snap.diag,
         log = snap.log,
@@ -1419,6 +1425,7 @@ track(LocalPlayer:GetAttributeChangedSignal("SurgeryRequest"):Connect(function()
     countedResultForOpen = false
     surgFailStreak = 0
     lastSurgOpenedAt = os.clock()
+    lastSurgActionAt = os.clock()
     task.spawn(refreshSurgBackpack)
 
     if Surg.autoSolve then
@@ -1428,27 +1435,29 @@ end))
 
 local function formatSurgInfo(st)
     if not st then return "Pasien: -" end
-    local sleepTxt = st.heart and "FLAT!" or ((st.sleep or 0) > 0 and ("Sleep:" .. st.sleep) or ((st.coming or 0) > 0 and "Coming" or "Awake"))
-    local boneTxt = (st.broken == nil) and "Bone:?" or string.format("Brk:%d Sht:%d", st.broken or 0, st.shattered or 0)
+    local sleepTxt = st.heart and "FLAT!" or ((st.sleep or 0) > 0 and ("Slp:" .. st.sleep) or ((st.coming or 0) > 0 and "Com" or "Awk"))
+    local phaseTxt = st.fixed and "FIXD" or ((st.ultra == false or st.broken == nil) and "B:?" or string.format("B:%d/%d", st.broken or 0, st.shattered or 0))
     return string.format("%s | %s | T:%.0f | Inc:%d%s | %s | Sk:%d",
         st.diag ~= "" and st.diag or "Pasien",
         sleepTxt,
         st.temp or 98.6,
         st.inc or 0,
         st.needInc and ("/" .. st.needInc) or "",
-        boneTxt,
+        phaseTxt,
         math.floor(tonumber(st.skill) or 0)
     )
 end
 
 local function chooseSurgeryToolFromState(st)
-    if not st or st.result ~= nil then return nil, nil, nil end
+    if not st or st.result ~= nil or st.active == false then return nil, nil, nil end
 
     local function has(id)
         return (surgBackpack[id] or 0) > 0
     end
 
-    if st.log and string.find(string.lower(st.log), "lab", 1, true) then
+    if st.lab ~= nil then
+        labKitDone = (st.lab == true)
+    elseif st.log and string.find(string.lower(st.log), "lab", 1, true) then
         labKitDone = false
     end
 
@@ -1467,7 +1476,8 @@ local function chooseSurgeryToolFromState(st)
     local needInc = st.needInc
     local broken = st.broken or 0
     local shattered = st.shattered or 0
-    local hasUltrasound = (st.broken ~= nil)
+    local hasUltrasound = (st.ultra == true) or (st.broken ~= nil)
+    local isFixed = (st.fixed == true)
     local canFix = (st.canFix == true)
 
     -- 1. DARURAT: Jantung berhenti!
@@ -1488,12 +1498,16 @@ local function chooseSurgeryToolFromState(st)
 
     -- 4. Pendarahan parah (Quick!)
     if bleed >= 3 then
-        if needInc and inc >= needInc and has("SurgClamp") then
-            return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
-        elseif inc > 0 and has("SurgStitches") then
-            return "TOOL", "SurgStitches", "Pendarahan Quick! -> Stitches"
-        elseif inc > 0 and has("SurgClamp") then
-            return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
+        if isFixed then
+            if inc > 0 and has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Tutup pendarahan akhir -> Stitches"
+            end
+        else
+            if inc > 0 and has("SurgClamp") then
+                return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
+            elseif inc > 0 and blood <= 45 and has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Darah kritis -> Stitches"
+            end
         end
     end
 
@@ -1502,27 +1516,51 @@ local function chooseSurgeryToolFromState(st)
         return "TOOL", "SurgTransfusion", "Pulse Weak + berdarah -> Transfusion"
     end
 
-    -- 6. Demam naik / tinggi (cegah gagal karena fever)
+    -- 6. Demam naik / tinggi
     if rate >= 2 or temp >= 103.0 then
         if not labKitDone and has("SurgLabKit") then
-            return "TOOL", "SurgLabKit", "Demam naik -> Lab Kit dulu"
+            return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit dulu"
         elseif has("SurgAntibiotics") then
             return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics"
         end
     end
 
-    -- 7. Cek Ultrasound jika tulang belum diketahui
+    -- 7. SUDAH FIXED ("Now close up the patient"): tutup semua inc > 0 pakai Stitches!
+    if isFixed then
+        if inc > 0 then
+            if has("SurgStitches") then
+                return "TOOL", "SurgStitches", "Pasca-fix: tutup sayatan (" .. inc .. ") -> Stitches"
+            end
+            return nil, nil, "Butuh Surgical Stitches (habis)!"
+        end
+        if dirt >= 2 and has("SurgAntiseptic") then
+            return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic"
+        end
+        if (rate >= 1 or temp > 100.4) then
+            if not labKitDone and has("SurgLabKit") then
+                return "TOOL", "SurgLabKit", "Lab Kit akhir"
+            elseif has("SurgAntibiotics") then
+                return "TOOL", "SurgAntibiotics", "Antibiotics akhir"
+            end
+        end
+        if vis >= 1 and has("SurgSponge") then
+            return "TOOL", "SurgSponge", "Sponge akhir"
+        end
+        return nil, nil, "Menunggu operasi selesai..."
+    end
+
+    -- 8. Cek Ultrasound jika tulang belum diketahui
     if not hasUltrasound then
         if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek tulang -> Ultrasound" end
         return nil, nil, "Butuh Surgical Ultrasound (habis)!"
     end
 
-    -- 8. Tempat operasi kotor sebelum memotong
+    -- 9. Tempat operasi kotor (Unclean / Unsanitary) sebelum memotong
     if dirt >= 2 and has("SurgAntiseptic") then
         return "TOOL", "SurgAntiseptic", "Area kotor -> Antiseptic"
     end
 
-    -- 9. Tulang hancur (Shattered) butuh sayatan dulu lalu Pins
+    -- 10. Tulang hancur (Shattered) butuh sayatan lalu Pins
     if shattered > 0 then
         if inc == 0 then
             if not isAsleep then
@@ -1540,13 +1578,13 @@ local function chooseSurgeryToolFromState(st)
         end
     end
 
-    -- 10. Tulang patah (Broken) -> Splint
+    -- 11. Tulang patah (Broken) -> Splint
     if broken > 0 then
         if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
         return nil, nil, "Butuh Surgical Splint (habis)!"
     end
 
-    -- 11. Masih butuh sayatan (inc < needInc)
+    -- 12. Masih butuh sayatan (inc < needInc)
     if needInc ~= nil and inc < needInc then
         if not isAsleep then
             if not nearComa and has("SurgAnesthetic") then
@@ -1560,7 +1598,7 @@ local function chooseSurgeryToolFromState(st)
         return nil, nil, "Butuh Surgical Scalpel (habis)!"
     end
 
-    -- 12. Siap FIX IT!
+    -- 13. Siap FIX IT!
     if canFix then
         if not isAsleep and not nearComa and has("SurgAnesthetic") then
             return "TOOL", "SurgAnesthetic", "Bius sebelum FIX IT -> Anesthetic"
@@ -1568,23 +1606,13 @@ local function chooseSurgeryToolFromState(st)
         return "FIX", nil, "Kondisi siap -> FIX IT!"
     end
 
-    -- 13. Tutup sisa sayatan / pendarahan (pasca-fix atau saat sayatan berlebih)
-    if broken == 0 and shattered == 0 and inc > (needInc or 0) then
-        if has("SurgStitches") then
-            return "TOOL", "SurgStitches", "Tutup sisa sayatan (" .. inc .. ") -> Stitches"
-        end
+    -- 14. Kondisi pendukung jika FIX belum terbuka
+    if inc > (needInc or 0) and has("SurgStitches") then
+        return "TOOL", "SurgStitches", "Sayatan berlebih -> Stitches"
     end
-    if bleed >= 1 and inc > 0 then
-        if needInc and inc >= needInc and bleed >= 2 and has("SurgClamp") then
-            return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
-        elseif (not needInc or inc > needInc) and has("SurgStitches") then
-            return "TOOL", "SurgStitches", "Tutup pendarahan -> Stitches"
-        elseif has("SurgClamp") then
-            return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
-        end
+    if bleed >= 2 and inc > 0 and has("SurgClamp") then
+        return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
     end
-
-    -- 14. Bersihkan kondisi ringan agar FIX IT terbuka / operasi selesai
     if dirt >= 1 and has("SurgAntiseptic") then
         return "TOOL", "SurgAntiseptic", "Sterilisasi -> Antiseptic"
     end
@@ -1606,7 +1634,8 @@ local function chooseSurgeryToolFromState(st)
 end
 
 local function handleSurgeryResultState(st)
-    if not st or not st.result then return false end
+    if not st then return false end
+    if st.result == nil and st.active ~= false then return false end
     if not countedResultForOpen then
         countedResultForOpen = true
         if st.result == "success" then
@@ -1614,7 +1643,7 @@ local function handleSurgeryResultState(st)
             surgStatus("Operasi SUKSES! (Skill " .. tostring(math.floor(tonumber(st.skill) or 0)) .. "/100)")
         else
             surgStats.fail += 1
-            surgStatus("Operasi GAGAL: " .. tostring(st.log or "Unknown"))
+            surgStatus("Operasi GAGAL: " .. tostring(st.log or "Selesai"))
         end
         updateSurgStats()
     end
@@ -1653,7 +1682,6 @@ task.spawn(function()
             local now = os.clock()
 
             if not surgSessionOpen and not Surg.autoWrench then
-                -- Jika user menyalakan Auto Surgery saat SurgeryUI sudah terlanjur terbuka
                 local snap = readSurgeryUISnapshot(false)
                 if snap then
                     local req = LocalPlayer:GetAttribute("SurgeryRequest")
@@ -1676,7 +1704,6 @@ task.spawn(function()
             if surgSessionOpen and Surg.autoSolve then
                 hideGameSurgeryUI()
 
-                -- Langkah 1: Tunggu SurgeryUI selesai "Start" bila surgState belum terisi
                 if not surgState then
                     local snap = readSurgeryUISnapshot(true)
                     if snap then
@@ -1696,7 +1723,7 @@ task.spawn(function()
                     elseif (now - lastSurgOpenedAt) > 2.0 then
                         surgSessionOpen = false
                     end
-                elseif surgState.result then
+                elseif surgState.result ~= nil or surgState.active == false then
                     handleSurgeryResultState(surgState)
                 elseif (now - lastSurgActionAt) >= Surg.delay then
                     local kind, tid, reason = chooseSurgeryToolFromState(surgState)
@@ -1732,7 +1759,7 @@ task.spawn(function()
                                     elseif kind == "TOOL" and tid and surgBackpack[tid] then
                                         surgBackpack[tid] = math.max(0, surgBackpack[tid] - 1)
                                     end
-                                    if surgState and surgState.result then
+                                    if surgState and (surgState.result ~= nil or surgState.active == false) then
                                         handleSurgeryResultState(surgState)
                                     end
                                 else
@@ -1781,10 +1808,11 @@ task.spawn(function()
                                 surgGx, surgGy, surgUid = tx, ty, nil
                                 surgState = res.state
                                 surgSessionOpen = true
-                                labKitDone = false
+                                labKitDone = (res.state.lab == true)
                                 countedResultForOpen = false
                                 surgFailStreak = 0
                                 lastSurgOpenedAt = os.clock()
+                                lastSurgActionAt = os.clock()
                                 surgInfo(formatSurgInfo(surgState))
                                 surgStatus("Surg-E siap, mulai operasi...")
                             else
@@ -2511,7 +2539,7 @@ local function buildUI()
     surgHint.TextWrapped = true
     surgHint.TextXAlignment = Enum.TextXAlignment.Left
     surgHint.TextYAlignment = Enum.TextYAlignment.Top
-    surgHint.Text = "Menggunakan Direct Remote (tidak klik GUI), aman dari salah klik. Nyalakan Auto Surgery lalu Wrench pasien, atau nyalakan Auto Wrench di dekat Surg-E."
+    surgHint.Text = "Memakai Direct Remote + membaca state fixed/lab/ultra server. Nyalakan Auto Surgery lalu Wrench pasien, atau nyalakan Auto Wrench di dekat Surg-E."
     surgHint.Parent = pageSurg
 
     updateBPStats()
@@ -2556,4 +2584,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub v3.1] siap dipakai. Direct Remote Auto Surgery aktif.")
+print("[GrowtopiaAutoHub v3.2] siap dipakai.")
