@@ -1,15 +1,3 @@
-Analyzed v3_3_clean.lua:L1550-1790
-
-Dump `BlockConfig.Surgery` tadi langsung membuka **4 perbedaan aturan penting** di game ini yang bikin v3.4 sebelumnya gagal di beberapa penyakit:
-
-1. **Penyakit `fix = false` (`Nose Job`, `Broken Arm`, `Broken Leg`, `Bird Flu`):** Keempat penyakit ini **tidak punya tombol `FIX IT!`**. Di v3.4, script tetap menunggu `canFix` setelah sayatan/tulang beres sehingga macet. Sekarang script membaca tabel `BlockConfig.Surgery.Diagnoses` & `Maladies` langsung: begitu sayatan/tulang/flu selesai untuk kasus `fix = false`, langsung tutup pakai `SurgStitches` (atau selesai di `Bird Flu`).
-2. **Pendarahan awal di `inc == 0` (`Serious Head Injury`, `Massive Trauma`, `Broken Arm`):** Pada `HeadInjury` & `MassiveTrauma`, pasien mulai dengan `bleed = 3` (`Quick!`) saat **`inc == 0`** (`"Stitch the bleeding first!"`). Sekarang `bleed >= 3` saat `inc == 0` langsung memakai **`SurgStitches`** dulu sebelum memotong, baru memakai `SurgClamp` kalau `bleed >= 3` terjadi setelah ada sayatan (`inc > 0`).
-3. **`Bird Flu` (`flu = true, fix = false, inc = 0`):** Langsung jalankan `SurgLabKit` → `SurgAntibiotics` sampai `rate == 0` dan `temp <= 100.4` tanpa membuang `Ultrasound`/`Scalpel`.
-4. **`Nose Job`, `Torn Punching Muscle`, `Gem Cuts`, `Fatty Liver`:** Karena tidak ada patah tulang (`broken`/`shattered` nil) dan diagnosis sudah langsung terlihat (`shown`), tidak membuang `Ultrasound`.
-
-Ini **Growtopia Auto Hub v3.5** lengkap:
-
-```lua
 --[[
     GROWTOPIA AUTO HUB v3.5
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
@@ -2644,4 +2632,3 @@ do
 end
 
 print("[GrowtopiaAutoHub v3.5] siap dipakai.")
-```
