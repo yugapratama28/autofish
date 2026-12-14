@@ -1,8 +1,8 @@
 --[[
-    GROWTOPIA AUTO HUB v3.3
+    GROWTOPIA AUTO HUB v3.4
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
     - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land)
-    - Tab 3: Auto Surgery (Direct Remote + Anti-Spam Antiseptic/Fever + Anti-Slowdown)
+    - Tab 3: Auto Surgery (Direct Remote + Auto Sponge Fallback + Stop Saat Tool Habis)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -72,6 +72,7 @@ local Shared = {
     lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1,
     manualDir = nil,
     fishToggleRefreshers = {},
+    surgToggleRefreshers = {},
 }
 local CleanupList = {}
 
@@ -227,6 +228,10 @@ do
 
     function Shared.refreshFishToggles()
         for _, fn in ipairs(Shared.fishToggleRefreshers) do fn() end
+    end
+
+    function Shared.refreshSurgToggles()
+        for _, fn in ipairs(Shared.surgToggleRefreshers) do fn() end
     end
 
     function Shared.refreshTabBadges()
@@ -1291,7 +1296,7 @@ do
 end
 
 ------------------------------------------------------------
--- 6. ENGINE C: AUTO SURGERY v3.3 (Smart Priority + Anti-Slowdown)
+-- 6. ENGINE C: AUTO SURGERY v3.4 (Smart Priority + Sponge & Empty-Stock Fix)
 ------------------------------------------------------------
 do
     local BlockConfig = GameMods.BlockConfig
@@ -1305,6 +1310,7 @@ do
     local surgGx, surgGy, surgUid = nil, nil, nil
     local surgState = nil
     local labKitDone = false
+    local forceToolNext = nil
     local countedResultForOpen = false
     local lastSurgActionAt = 0
     local lastSurgOpenedAt = 0
@@ -1505,6 +1511,7 @@ do
         surgSessionOpen = true
         surgState = nil
         labKitDone = false
+        forceToolNext = nil
         countedResultForOpen = false
         surgFailStreak = 0
         lastSurgOpenedAt = os.clock()
@@ -1520,10 +1527,11 @@ do
         if not st then return "Pasien: -" end
         local sleepTxt = st.heart and "FLAT!" or ((st.sleep or 0) > 0 and ("Slp:" .. st.sleep) or ((st.coming or 0) > 0 and "Com" or "Awk"))
         local phaseTxt = st.fixed and "FIXD" or ((st.ultra == false or st.broken == nil) and "B:?" or string.format("B:%d/%d", st.broken or 0, st.shattered or 0))
-        return string.format("%s | %s | T:%.0f | Inc:%d%s | %s | Sk:%d",
+        return string.format("%s | %s | T:%.0f | V:%d | Inc:%d%s | %s | Sk:%d",
             st.diag ~= "" and st.diag or "Pasien",
             sleepTxt,
             st.temp or 98.6,
+            st.vis or 0,
             st.inc or 0,
             st.needInc and ("/" .. st.needInc) or "",
             phaseTxt,
@@ -1531,11 +1539,35 @@ do
         )
     end
 
+    local function stopForMissingTool(toolId, fallbackMsg)
+        refreshSurgBackpack()
+        if (surgBackpack[toolId] or 0) > 0 then
+            return false
+        end
+        local name = (BlockConfig and BlockConfig.ById and BlockConfig.ById[toolId] and BlockConfig.ById[toolId].Name) or toolId
+        Surg.autoSolve = false
+        Surg.autoWrench = false
+        surgSessionOpen = false
+        Shared.refreshSurgToggles()
+        Shared.refreshTabBadges()
+        Shared.surgStatus("STOK HABIS: " .. name .. " (x0)! Isi tas lalu nyalakan lagi.")
+        return true
+    end
+
     local function chooseSurgeryToolFromState(st)
         if not st or st.result ~= nil or st.active == false then return nil, nil, nil end
 
         local function has(id)
             return (surgBackpack[id] or 0) > 0
+        end
+
+        if forceToolNext then
+            local forced = forceToolNext
+            forceToolNext = nil
+            if has(forced) then
+                return "TOOL", forced, "Dipaksa server -> " .. forced
+            end
+            return nil, forced, "Butuh " .. forced .. " (habis)!"
         end
 
         if st.lab ~= nil then
@@ -1568,7 +1600,7 @@ do
         -- 1. DARURAT: Jantung berhenti!
         if st.heart ~= nil then
             if has("SurgDefib") then return "TOOL", "SurgDefib", "Jantung berhenti -> Defibrillator" end
-            return nil, nil, "Butuh Surgical Defibrillator (habis)!"
+            return nil, "SurgDefib", "Butuh Surgical Defibrillator (habis)!"
         end
 
         -- 2. DARURAT: Pulse sangat lemah (Very weak)
@@ -1577,8 +1609,11 @@ do
         end
 
         -- 3. Pandangan tertutup total (Can't see!) -> Sponge
-        if vis >= 2 and has("SurgSponge") then
-            return "TOOL", "SurgSponge", "Darah menutupi pandangan -> Sponge"
+        if vis >= 2 then
+            if has("SurgSponge") then
+                return "TOOL", "SurgSponge", "Darah menutupi pandangan -> Sponge"
+            end
+            return nil, "SurgSponge", "Butuh Surgical Sponge (habis)!"
         end
 
         -- 4. Pendarahan parah (Quick!)
@@ -1616,7 +1651,7 @@ do
                 if has("SurgStitches") then
                     return "TOOL", "SurgStitches", "Pasca-fix: tutup sayatan (" .. inc .. ") -> Stitches"
                 end
-                return nil, nil, "Butuh Surgical Stitches (habis)!"
+                return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
             end
             if dirt >= 3 and has("SurgAntiseptic") then
                 return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic"
@@ -1630,7 +1665,7 @@ do
         -- 8. Cek Ultrasound jika tulang belum diketahui
         if not hasUltrasound then
             if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek tulang -> Ultrasound" end
-            return nil, nil, "Butuh Surgical Ultrasound (habis)!"
+            return nil, "SurgUltrasound", "Butuh Surgical Ultrasound (habis)!"
         end
 
         -- 9. Antiseptic seperlunya saja: hanya saat Unsanitary (dirt >= 3)
@@ -1645,21 +1680,24 @@ do
                     return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
                 end
                 if not isAsleep then
-                    return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic!"
+                    if nearComa then
+                        return nil, nil, "Near coma, menunggu..."
+                    end
+                    return nil, "SurgAnesthetic", "Butuh Surgical Anesthetic (habis)!"
                 end
                 if has("SurgScalpel") then return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel" end
-                return nil, nil, "Butuh Surgical Scalpel (habis)!"
+                return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
             elseif has("SurgPins") then
                 return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins"
             else
-                return nil, nil, "Butuh Surgical Pins (habis)!"
+                return nil, "SurgPins", "Butuh Surgical Pins (habis)!"
             end
         end
 
         -- 11. Tulang patah (Broken) -> Splint
         if broken > 0 then
             if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
-            return nil, nil, "Butuh Surgical Splint (habis)!"
+            return nil, "SurgSplint", "Butuh Surgical Splint (habis)!"
         end
 
         -- 12. Masih butuh sayatan (inc < needInc): wajib tidur dulu sebelum Scalpel!
@@ -1668,12 +1706,15 @@ do
                 return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
             end
             if not isAsleep then
-                return nil, nil, nearComa and "Near coma, menunggu..." or "Butuh Surgical Anesthetic!"
+                if nearComa then
+                    return nil, nil, "Near coma, menunggu..."
+                end
+                return nil, "SurgAnesthetic", "Butuh Surgical Anesthetic (habis)!"
             end
             if has("SurgScalpel") then
                 return "TOOL", "SurgScalpel", string.format("Sayatan (%d/%d) -> Scalpel", inc, needInc)
             end
-            return nil, nil, "Butuh Surgical Scalpel (habis)!"
+            return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
         end
 
         -- 13. Siap FIX IT!
@@ -1847,16 +1888,39 @@ do
                                     else
                                         surgFailStreak += 1
                                         local msg = tostring(res.message or "Aksi ditolak server")
-                                        if string.find(string.lower(msg), "lab", 1, true) then
-                                            labKitDone = false
-                                        end
-                                        Shared.surgStatus(msg)
+                                        local low = string.lower(msg)
                                         refreshSurgBackpack()
-                                        if surgFailStreak >= 5 then
-                                            surgSessionOpen = false
-                                            surgState = nil
+                                        if string.find(low, "sponge", 1, true) then
+                                            if (surgBackpack["SurgSponge"] or 0) > 0 then
+                                                forceToolNext = "SurgSponge"
+                                                surgFailStreak = 0
+                                                Shared.surgStatus("Butuh Sponge, membersihkan darah...")
+                                            else
+                                                stopForMissingTool("SurgSponge", msg)
+                                            end
+                                        elseif string.find(low, "lab", 1, true) then
+                                            labKitDone = false
+                                            if (surgBackpack["SurgLabKit"] or 0) > 0 then
+                                                forceToolNext = "SurgLabKit"
+                                                surgFailStreak = 0
+                                            else
+                                                stopForMissingTool("SurgLabKit", msg)
+                                            end
+                                        elseif string.find(low, "ultrasound", 1, true) then
+                                            if (surgBackpack["SurgUltrasound"] or 0) > 0 then
+                                                forceToolNext = "SurgUltrasound"
+                                                surgFailStreak = 0
+                                            else
+                                                stopForMissingTool("SurgUltrasound", msg)
+                                            end
                                         else
-                                            task.wait(0.45)
+                                            Shared.surgStatus(msg)
+                                            if surgFailStreak >= 5 then
+                                                surgSessionOpen = false
+                                                surgState = nil
+                                            else
+                                                task.wait(0.45)
+                                            end
                                         end
                                     end
                                 else
@@ -1870,6 +1934,11 @@ do
                                     end
                                 end
                             end
+                        elseif tid and reason and string.find(reason, "habis", 1, true) then
+                            if not stopForMissingTool(tid, reason) then
+                                Shared.surgStatus("Refresh tas, melanjutkan...")
+                            end
+                            task.wait(0.25)
                         elseif reason then
                             Shared.surgStatus(reason)
                             task.wait(0.25)
@@ -1891,6 +1960,7 @@ do
                                     surgState = res.state
                                     surgSessionOpen = true
                                     labKitDone = (res.state.lab == true)
+                                    forceToolNext = nil
                                     countedResultForOpen = false
                                     surgFailStreak = 0
                                     lastSurgOpenedAt = os.clock()
@@ -2449,9 +2519,9 @@ do
     --------------------------------------------------------
     -- TAB 3: AUTO SURGERY
     --------------------------------------------------------
-    makeSwitchCard(pageSurg, 2, "Auto Surgery (Direct Remote)", Surg, "autoSolve")
-    makeSwitchCard(pageSurg, 46, "Auto Close Hasil", Surg, "autoClose")
-    makeSwitchCard(pageSurg, 90, "Auto Wrench Surg-E", Surg, "autoWrench")
+    makeSwitchCard(pageSurg, 2, "Auto Surgery (Direct Remote)", Surg, "autoSolve", Shared.surgToggleRefreshers)
+    makeSwitchCard(pageSurg, 46, "Auto Close Hasil", Surg, "autoClose", Shared.surgToggleRefreshers)
+    makeSwitchCard(pageSurg, 90, "Auto Wrench Surg-E", Surg, "autoWrench", Shared.surgToggleRefreshers)
 
     Shared.surgDelayLabel = makeStepperCard(pageSurg, 134, "Jeda Antar Tool", function(d)
         Shared.setSurgDelay(Surg.delay + d * 0.05)
@@ -2511,4 +2581,4 @@ do
     end))
 end
 
-print("[GrowtopiaAutoHub v3.3] siap dipakai.")
+print("[GrowtopiaAutoHub v3.4] siap dipakai.")
