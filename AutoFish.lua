@@ -1,8 +1,20 @@
+Analyzed v3_3_clean.lua:L1550-1790
+
+Dump `BlockConfig.Surgery` tadi langsung membuka **4 perbedaan aturan penting** di game ini yang bikin v3.4 sebelumnya gagal di beberapa penyakit:
+
+1. **Penyakit `fix = false` (`Nose Job`, `Broken Arm`, `Broken Leg`, `Bird Flu`):** Keempat penyakit ini **tidak punya tombol `FIX IT!`**. Di v3.4, script tetap menunggu `canFix` setelah sayatan/tulang beres sehingga macet. Sekarang script membaca tabel `BlockConfig.Surgery.Diagnoses` & `Maladies` langsung: begitu sayatan/tulang/flu selesai untuk kasus `fix = false`, langsung tutup pakai `SurgStitches` (atau selesai di `Bird Flu`).
+2. **Pendarahan awal di `inc == 0` (`Serious Head Injury`, `Massive Trauma`, `Broken Arm`):** Pada `HeadInjury` & `MassiveTrauma`, pasien mulai dengan `bleed = 3` (`Quick!`) saat **`inc == 0`** (`"Stitch the bleeding first!"`). Sekarang `bleed >= 3` saat `inc == 0` langsung memakai **`SurgStitches`** dulu sebelum memotong, baru memakai `SurgClamp` kalau `bleed >= 3` terjadi setelah ada sayatan (`inc > 0`).
+3. **`Bird Flu` (`flu = true, fix = false, inc = 0`):** Langsung jalankan `SurgLabKit` → `SurgAntibiotics` sampai `rate == 0` dan `temp <= 100.4` tanpa membuang `Ultrasound`/`Scalpel`.
+4. **`Nose Job`, `Torn Punching Muscle`, `Gem Cuts`, `Fatty Liver`:** Karena tidak ada patah tulang (`broken`/`shattered` nil) dan diagnosis sudah langsung terlihat (`shown`), tidak membuang `Ultrasound`.
+
+Ini **Growtopia Auto Hub v3.5** lengkap:
+
+```lua
 --[[
-    GROWTOPIA AUTO HUB v3.4
+    GROWTOPIA AUTO HUB v3.5
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
     - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land)
-    - Tab 3: Auto Surgery (Direct Remote + Auto Sponge Fallback + Stop Saat Tool Habis)
+    - Tab 3: Auto Surgery (Full 14 Penyakit + 4 Malady Support + Direct Remote)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -1296,7 +1308,7 @@ do
 end
 
 ------------------------------------------------------------
--- 6. ENGINE C: AUTO SURGERY v3.4 (Smart Priority + Sponge & Empty-Stock Fix)
+-- 6. ENGINE C: AUTO SURGERY v3.5 (Full 14 Diagnoses + 4 Maladies)
 ------------------------------------------------------------
 do
     local BlockConfig = GameMods.BlockConfig
@@ -1304,6 +1316,20 @@ do
     local SurgeryAction = GameMods.SurgeryAction
     local BackpackGet = GameMods.BackpackGet
     local BackpackSync = GameMods.BackpackSync
+
+    local DiagByName = {}
+    if BlockConfig and BlockConfig.Surgery then
+        for _, tblName in ipairs({ "Diagnoses", "Maladies" }) do
+            local list = BlockConfig.Surgery[tblName]
+            if typeof(list) == "table" then
+                for _, def in pairs(list) do
+                    if typeof(def) == "table" and def.Name then
+                        DiagByName[def.Name] = def
+                    end
+                end
+            end
+        end
+    end
 
     local surgBackpack = {}
     local surgSessionOpen = false
@@ -1593,7 +1619,17 @@ do
         local needInc = st.needInc
         local broken = st.broken or 0
         local shattered = st.shattered or 0
+        local diagDef = st.diag and DiagByName[st.diag] or nil
         local hasUltrasound = (st.ultra == true) or (st.broken ~= nil)
+        local needsUltrasound = not hasUltrasound
+        if diagDef and not diagDef.broken and not diagDef.shattered then
+            needsUltrasound = false
+        end
+        local needsFix = true
+        if diagDef and diagDef.fix == false then
+            needsFix = false
+        end
+        local isFlu = (diagDef and diagDef.flu == true) or (st.diag == "Bird Flu")
         local isFixed = (st.fixed == true)
         local canFix = (st.canFix == true)
 
@@ -1617,27 +1653,42 @@ do
         end
 
         -- 4. Pendarahan parah (Quick!)
+        --    Untuk HeadInjury & MassiveTrauma di awal (inc == 0), wajib jahit pendarahannya dulu!
         if bleed >= 3 then
-            if isFixed then
-                if inc > 0 and has("SurgStitches") then
-                    return "TOOL", "SurgStitches", "Tutup pendarahan akhir -> Stitches"
+            if isFixed or inc == 0 then
+                if has("SurgStitches") then
+                    return "TOOL", "SurgStitches", "Jahit pendarahan -> Stitches"
                 end
+                return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
             else
-                if inc > 0 and has("SurgClamp") then
+                if has("SurgClamp") then
                     return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
-                elseif blood <= 45 and has("SurgTransfusion") then
+                elseif blood <= 50 and has("SurgTransfusion") then
                     return "TOOL", "SurgTransfusion", "Darah kritis -> Transfusion"
                 end
             end
         end
 
-        -- 5. Pulse lemah (Weak) saat berdarah
-        if blood <= 45 and bleed >= 2 and has("SurgTransfusion") then
-            return "TOOL", "SurgTransfusion", "Pulse Weak + berdarah -> Transfusion"
+        -- 5. Pulse lemah (Weak) saat berdarah atau HeadInjury
+        if blood <= 50 and (bleed >= 2 or (diagDef and diagDef.Id == "HeadInjury")) and has("SurgTransfusion") then
+            return "TOOL", "SurgTransfusion", "Pulse Weak -> Transfusion"
         end
 
-        -- 6. Demam berbahaya saja: Climbing/Climbing fast (rate >= 2) ATAU suhu >= 106 F
-        if rate >= 2 or temp >= 106.0 then
+        -- 6. Khusus Bird Flu (flu = true, fix = false, inc = 0): Lab Kit -> Antibiotics sampai sembuh
+        if isFlu then
+            if not labKitDone then
+                if has("SurgLabKit") then return "TOOL", "SurgLabKit", "Bird Flu -> Lab Kit" end
+                return nil, "SurgLabKit", "Butuh Surgical Lab Kit (habis)!"
+            end
+            if rate > 0 or temp > 100.4 then
+                if has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Bird Flu -> Antibiotics" end
+                return nil, "SurgAntibiotics", "Butuh Surgical Antibiotics (habis)!"
+            end
+            return nil, nil, "Menunggu Bird Flu selesai..."
+        end
+
+        -- 7. Demam berbahaya saja: Climbing/Climbing fast (rate >= 2) ATAU suhu >= 104.5 F
+        if rate >= 2 or temp >= 104.5 then
             if not labKitDone and has("SurgLabKit") then
                 return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit"
             elseif has("SurgAntibiotics") then
@@ -1645,11 +1696,19 @@ do
             end
         end
 
-        -- 7. SUDAH FIXED ("Now close up the patient"): tutup semua inc > 0 pakai Stitches!
-        if isFixed then
-            if inc > 0 then
+        -- 8. SUDAH FIXED (atau kasus fix = false seperti NoseJob / BrokenArm / BrokenLeg yang prosedur intinya selesai):
+        --    Tutup semua sayatan / sisa pendarahan pakai Stitches!
+        local readyToClose = isFixed or (
+            needsFix == false
+            and not needsUltrasound
+            and broken == 0
+            and shattered == 0
+            and (needInc == nil or inc >= needInc)
+        )
+        if readyToClose then
+            if inc > 0 or bleed > 0 then
                 if has("SurgStitches") then
-                    return "TOOL", "SurgStitches", "Pasca-fix: tutup sayatan (" .. inc .. ") -> Stitches"
+                    return "TOOL", "SurgStitches", "Menutup pasien (" .. inc .. " inc) -> Stitches"
                 end
                 return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
             end
@@ -1662,18 +1721,18 @@ do
             return nil, nil, "Menunggu operasi selesai..."
         end
 
-        -- 8. Cek Ultrasound jika tulang belum diketahui
-        if not hasUltrasound then
-            if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek tulang -> Ultrasound" end
+        -- 9. Cek Ultrasound jika penyakit belum diketahui atau punya tulang patah/hancur
+        if needsUltrasound then
+            if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek dalam -> Ultrasound" end
             return nil, "SurgUltrasound", "Butuh Surgical Ultrasound (habis)!"
         end
 
-        -- 9. Antiseptic seperlunya saja: hanya saat Unsanitary (dirt >= 3)
+        -- 10. Antiseptic seperlunya saja: hanya saat Unsanitary (dirt >= 3)
         if dirt >= 3 and has("SurgAntiseptic") then
             return "TOOL", "SurgAntiseptic", "Unsanitary -> Antiseptic"
         end
 
-        -- 10. Tulang hancur (Shattered): wajib tidur sebelum menyayat, lalu Pins
+        -- 11. Tulang hancur (Shattered): wajib tidur sebelum menyayat, lalu Pins
         if shattered > 0 then
             if inc == 0 then
                 if (not isAsleep or needResleepForCut) and has("SurgAnesthetic") then
@@ -1694,13 +1753,13 @@ do
             end
         end
 
-        -- 11. Tulang patah (Broken) -> Splint
+        -- 12. Tulang patah (Broken) -> Splint
         if broken > 0 then
             if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
             return nil, "SurgSplint", "Butuh Surgical Splint (habis)!"
         end
 
-        -- 12. Masih butuh sayatan (inc < needInc): wajib tidur dulu sebelum Scalpel!
+        -- 13. Masih butuh sayatan (inc < needInc): wajib tidur dulu sebelum Scalpel!
         if needInc ~= nil and inc < needInc then
             if (not isAsleep or needResleepForCut) and has("SurgAnesthetic") then
                 return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
@@ -1717,7 +1776,7 @@ do
             return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
         end
 
-        -- 13. Siap FIX IT!
+        -- 14. Siap FIX IT!
         if canFix then
             if not isAsleep and safeToAnesth and has("SurgAnesthetic") then
                 return "TOOL", "SurgAnesthetic", "Bius sebelum FIX IT -> Anesthetic"
@@ -1725,27 +1784,30 @@ do
             return "FIX", nil, "Kondisi siap -> FIX IT!"
         end
 
-        -- 14. Kondisi penahan jika FIX belum terbuka (seperlunya saja)
+        -- 15. Penahan / pelengkap jika FIX IT belum terbuka
         if inc > (needInc or 0) and has("SurgStitches") then
             return "TOOL", "SurgStitches", "Sayatan berlebih -> Stitches"
         end
         if bleed >= 2 and inc > 0 and has("SurgClamp") then
             return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
         end
+        if bleed >= 1 and inc == 0 and has("SurgStitches") then
+            return "TOOL", "SurgStitches", "Tutup pendarahan awal -> Stitches"
+        end
         if vis >= 1 and has("SurgSponge") then
             return "TOOL", "SurgSponge", "Bersihkan darah -> Sponge"
         end
-        if dirt >= 2 and has("SurgAntiseptic") then
+        if dirt >= 1 and has("SurgAntiseptic") then
             return "TOOL", "SurgAntiseptic", "Sterilisasi -> Antiseptic"
         end
-        if (rate >= 1 or temp > 102.0) then
+        if (rate >= 1 or temp > 100.4) then
             if not labKitDone and has("SurgLabKit") then
                 return "TOOL", "SurgLabKit", "Tes lab demam -> Lab Kit"
             elseif has("SurgAntibiotics") then
                 return "TOOL", "SurgAntibiotics", "Turunkan suhu -> Antibiotics"
             end
         end
-        if blood <= 45 and has("SurgTransfusion") then
+        if blood <= 50 and has("SurgTransfusion") then
             return "TOOL", "SurgTransfusion", "Kuatkan nadi -> Transfusion"
         end
 
@@ -2536,7 +2598,7 @@ do
     local surgHint = makeBoxLabel(pageSurg, 298, 58, 11, THEME.muted, false, true)
     surgHint.Position = UDim2.fromOffset(14, 298)
     surgHint.Size = UDim2.new(1, -28, 0, 58)
-    surgHint.Text = "Fokus menyembuhkan (tulang, sayatan, fix, jahit). Antiseptic/Antibiotics hanya saat darurat. Jeda default 0.65s anti-slowdown."
+    surgHint.Text = "Fokus menyembuhkan semua 14 penyakit & 4 malady. Otomatis stop jika ada tool wajib yang habis (x0)."
 
     Shared.updateBPStats()
     Shared.refreshBPInfo()
@@ -2581,4 +2643,5 @@ do
     end))
 end
 
-print("[GrowtopiaAutoHub v3.4] siap dipakai.")
+print("[GrowtopiaAutoHub v3.5] siap dipakai.")
+```
