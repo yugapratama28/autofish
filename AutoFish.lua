@@ -1,8 +1,10 @@
 --[[
-    GROWTOPIA AUTO HUB (Auto Break & Place v2.2 + Auto Fish v2)
-    - Tab 1: Break & Place (otomatis cek HotbarTool, Front/Back layer, Auto F -> Klik -> Direct Hit)
-    - Tab 2: Auto Fish (Perfect Cast via CastMeter, Physics Auto Reel, Auto Recast)
-    - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
+    GROWTOPIA AUTO HUB (Break & Place v2.4 + Auto Fish v2)
+    Perbaikan v2.4:
+      - Mengunci posisi & arah (Kanan/Kiri) saat Auto Break / Auto Place aktif,
+        sehingga arah tidak lagi berbalik mengikuti kursor.
+      - Menahan atribut Facing2DLocal agar karakter tetap menghadap arah terkunci.
+      - Otomatis melewati blok Lock (WorldLock/BuilderLock/SmallLock/dll) & Bedrock.
 ]]
 
 local Players = game:GetService("Players")
@@ -59,9 +61,15 @@ local BP = {
     autoPlace = false,
     slot = 2,
     width = 2,
-    breakMode = "AUTO", -- "AUTO" | "F" | "CLICK" | "DIRECT"
+    mode = "TURBO", -- "TURBO" | "LEGIT" | "CLICK"
 }
 local bpStats = { broken = 0, placed = 0 }
+
+-- Pengunci posisi & arah agar tidak berubah mengikuti kursor
+local anchorLocked = false
+local lockedCx, lockedCy = nil, nil
+local lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+local manualDir = nil -- nil = ikuti arah saat tombol ON, 1 = paksa Kanan, -1 = paksa Kiri
 
 local Fish = {
     autoCast = false,
@@ -78,7 +86,7 @@ pcall(function()
     VIM = game:GetService("VirtualInputManager")
 end)
 
-local lastScriptMouseClock = 0 -- cegah AutoFish merekam klik dari AutoBreakPlace
+local lastScriptMouseClock = 0
 
 local function sendKey(down, kc)
     if not VIM or not kc then return false end
@@ -90,7 +98,7 @@ end
 
 local function tapKey(kc)
     if not sendKey(true, kc) then return false end
-    task.wait(0.06)
+    task.wait(0.05)
     sendKey(false, kc)
     return true
 end
@@ -152,15 +160,15 @@ end
 -- 3. Referensi UI & helper pembaruan teks
 ------------------------------------------------------------
 local ui
-local bpStatusLabel, bpInfoLabel, bpStatsLabel, slotLabel, widthLabel, breakModeBtn
+local bpStatusLabel, bpInfoLabel, bpStatsLabel, slotLabel, widthLabel, breakModeBtn, dirBtn
 local fishStatusLabel, fishStatsLabel
 local fishToggleRefreshers = {}
 local bpTabBadge, fishTabBadge
 
 local bpFrontText = "-"
-local keyMode = "VIM"
+local keyMode = "Turbo"
 local activeLayerIsBack = false
-local lastItemId = nil
+local slotItemCache = {}
 
 local function bpStatus(text)
     if bpStatusLabel then
@@ -171,7 +179,25 @@ end
 local function refreshBPInfo()
     if bpInfoLabel then
         local layerTxt = activeLayerIsBack and "Back" or "Front"
-        bpInfoLabel.Text = string.format("Depan (%s): %s | %s", layerTxt, bpFrontText, keyMode)
+        local dirTxt = (lockedDir == -1) and "Kiri" or "Kanan"
+        local modeTxt = (BP.mode == "TURBO" and "Turbo") or keyMode
+        bpInfoLabel.Text = string.format("Depan (%s/%s): %s | %s", layerTxt, dirTxt, bpFrontText, modeTxt)
+    end
+end
+
+local function refreshDirBtn()
+    if not dirBtn then return end
+    local d = manualDir or lockedDir
+    local arah = (d == -1) and "Kiri (←)" or "Kanan (→)"
+    if anchorLocked then
+        dirBtn.Text = arah .. " [Terkunci]"
+        dirBtn.BackgroundColor3 = Color3.fromRGB(38, 110, 74)
+    elseif manualDir then
+        dirBtn.Text = arah .. " [Manual]"
+        dirBtn.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
+    else
+        dirBtn.Text = arah .. " [Auto]"
+        dirBtn.BackgroundColor3 = Color3.fromRGB(45, 51, 68)
     end
 end
 
@@ -210,18 +236,62 @@ local function refreshTabBadges()
 end
 
 ------------------------------------------------------------
--- 4. ENGINE A: AUTO BREAK & PLACE (v2.2)
+-- 4. ENGINE A: AUTO BREAK & PLACE (v2.4)
 ------------------------------------------------------------
 local punching = false
+
+track(LocalPlayer:GetAttributeChangedSignal("HotbarSlots"):Connect(function()
+    table.clear(slotItemCache)
+end))
+
+-- Tahan arah hadap tetap di lockedDir saat Break/Place aktif
+track(RunService.RenderStepped:Connect(function()
+    if not alive then return end
+    if anchorLocked then
+        if LocalPlayer:GetAttribute("Facing2DLocal") ~= lockedDir then
+            LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
+        end
+    elseif not manualDir then
+        local cur = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+        if cur ~= lockedDir then
+            lockedDir = cur
+            refreshDirBtn()
+        end
+    end
+end))
+
+local function lockAnchorNow()
+    if not BlockConfig then return false end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    lockedCx, lockedCy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+    if manualDir then
+        lockedDir = manualDir
+    else
+        lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+    end
+    anchorLocked = true
+    LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
+    refreshDirBtn()
+    refreshBPInfo()
+    return true
+end
+
+local function unlockAnchor()
+    anchorLocked = false
+    lockedCx, lockedCy = nil, nil
+    refreshDirBtn()
+end
 
 local function ensurePunchTool()
     local tool = LocalPlayer:GetAttribute("HotbarTool")
     if tool == "Punch" then return true end
     tapKey(slotKeyCode(1))
-    task.wait(0.15)
+    task.wait(0.1)
     if LocalPlayer:GetAttribute("HotbarTool") == "Wrench" then
         tapKey(slotKeyCode(1))
-        task.wait(0.15)
+        task.wait(0.1)
     end
     return LocalPlayer:GetAttribute("HotbarTool") == "Punch"
 end
@@ -231,8 +301,28 @@ local function ensureBlockSlot()
         return true
     end
     tapKey(slotKeyCode(BP.slot))
-    task.wait(0.18)
+    task.wait(0.12)
     return LocalPlayer:GetAttribute("HotbarTool") == "Item"
+end
+
+local function getPlaceItemId()
+    if slotItemCache[BP.slot] then
+        return slotItemCache[BP.slot]
+    end
+    tapKey(slotKeyCode(BP.slot))
+    local t0 = os.clock()
+    while alive and os.clock() - t0 < 0.25 do
+        if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then
+            break
+        end
+        task.wait(0.02)
+    end
+    local held = LocalPlayer:GetAttribute("HotbarItem")
+    if LocalPlayer:GetAttribute("HotbarTool") == "Item" and held then
+        slotItemCache[BP.slot] = held
+        return held
+    end
+    return nil
 end
 
 local function punchKey()
@@ -269,7 +359,7 @@ local function punchSet(on)
     end
 
     if on then
-        task.delay(0.5, function()
+        task.delay(0.45, function()
             if alive and punching and keyMode == "VIM"
                 and LocalPlayer:GetAttribute("KeyPunchHeld") ~= true then
                 useAttrMode("Tombol virtual tidak terbaca, pindah ke KeyPunchHeld")
@@ -279,30 +369,24 @@ local function punchSet(on)
 end
 
 local function syncLayerFromHotbar()
-    local held = LocalPlayer:GetAttribute("HotbarItem")
-    if held and BlockConfig and BlockConfig.ById and BlockConfig.ById[held] then
-        lastItemId = held
-        activeLayerIsBack = (BlockConfig.ById[held].Layer == "Back")
-    elseif lastItemId and BlockConfig and BlockConfig.ById and BlockConfig.ById[lastItemId] then
-        activeLayerIsBack = (BlockConfig.ById[lastItemId].Layer == "Back")
+    local id = slotItemCache[BP.slot] or LocalPlayer:GetAttribute("HotbarItem")
+    if id and BlockConfig and BlockConfig.ById and BlockConfig.ById[id] then
+        activeLayerIsBack = (BlockConfig.ById[id].Layer == "Back")
     end
 end
 
-local function frontCells()
-    if not BlockConfig then return nil end
-    local char = LocalPlayer.Character
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return nil end
-    local dir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-    local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
-    local cells = {}
-    for d = 1, BP.width do
-        local gx = cx + dir * d
-        if BlockConfig.InBounds(gx, cy) then
-            table.insert(cells, { x = gx, y = cy })
-        end
-    end
-    return cells
+local function hitInterval()
+    local malady = tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1
+    local buff = tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1
+    return math.max(0.06, 0.20 * malady * buff + 0.005)
+end
+
+local function isProtectedBlock(blk)
+    if not blk or blk == false then return false end
+    if blk == "Bedrock" then return true end
+    local def = BlockConfig and BlockConfig.ById and BlockConfig.ById[blk]
+    if def and def.Lock then return true end
+    return false
 end
 
 local function frontBlock(gx, gy)
@@ -310,6 +394,29 @@ local function frontBlock(gx, gy)
     local ok, v = pcall(WorldGrid.get, gx, gy, activeLayerIsBack)
     if not ok then return nil end
     return v or false
+end
+
+local function frontCells()
+    if not BlockConfig then return nil end
+    if not anchorLocked or not lockedCx or not lockedCy then
+        if not lockAnchorNow() then
+            return nil
+        end
+    end
+
+    local cells = {}
+    for d = 1, BP.width do
+        local gx = lockedCx + lockedDir * d
+        if BlockConfig.InBounds(gx, lockedCy) then
+            -- Jangan pernah menargetkan tile yang berisi Lock / Bedrock (mis. BuilderLock di d=2)
+            local fg = WorldGrid and WorldGrid.get(gx, lockedCy, false)
+            if isProtectedBlock(fg) then
+                break
+            end
+            table.insert(cells, { x = gx, y = lockedCy })
+        end
+    end
+    return cells
 end
 
 local function cellScreenPos(gx, gy)
@@ -342,7 +449,7 @@ local function aimAt(gx, gy)
         if not moveMouse(target.X, target.Y) then
             return false, "mouse virtual tidak bisa digerakkan"
         end
-        task.wait(0.06)
+        task.wait(0.03)
         local cx, cy = cellUnderMouse()
         if cx == gx and cy == gy then
             return true, target
@@ -360,7 +467,8 @@ end
 local placing, placeCell, placeStart, placePhaseStart, placeX, placeY = false, nil, 0, 0, 0, 0
 local slotChosen = false
 local clickBreaking, breakCell, breakClickX, breakClickY = false, nil, 0, 0
-local lastDirectHit, autoStage, breakStallStart = 0, 1, 0
+local lastDirectHit, lastDirectPlace = 0, 0
+local autoStage, breakStallStart = 1, 0
 local bpPhase, lastOccs, lastAction = nil, nil, nil
 
 local function stopPlacing()
@@ -392,7 +500,7 @@ local function bpReleaseAll()
     lastAction = nil
 end
 
-local function placeStep(c)
+local function placeStepMouse(c)
     if not slotChosen then
         if ensureBlockSlot() then
             bpStatus("Slot " .. BP.slot .. " dipilih")
@@ -412,7 +520,7 @@ local function placeStep(c)
         local ok, info = aimAt(c.x, c.y)
         if not ok then
             bpStatus("Taruh: " .. tostring(info))
-            task.wait(0.5)
+            task.wait(0.35)
             return
         end
         placeX, placeY = info.X, info.Y
@@ -420,15 +528,15 @@ local function placeStep(c)
         placing = true
         placeCell = c
         placeStart = os.clock()
-        bpStatus("Menaruh blok di tile depan...")
+        bpStatus("Menaruh blok...")
         return
     end
 
-    if os.clock() - placeStart > 2.2 then
+    if os.clock() - placeStart > 1.8 then
         stopPlacing()
         slotChosen = false
         bpStatus("Taruh timeout (cek stok blok / jarak karakter)")
-        task.wait(0.4)
+        task.wait(0.25)
     end
 end
 
@@ -441,7 +549,7 @@ local function clickBreakStep(c)
         local ok, info = aimAt(c.x, c.y)
         if not ok then
             bpStatus("Pecah (Klik): " .. tostring(info))
-            task.wait(0.4)
+            task.wait(0.3)
             return
         end
         breakClickX, breakClickY = info.X, info.Y
@@ -461,7 +569,7 @@ local function bpStep()
         return
     end
     if #cells == 0 then
-        bpStatus("Tile depan di luar batas dunia")
+        bpStatus("Tidak ada tile bebas di depan (terhalang batas / Lock)")
         bpReleaseAll()
         return
     end
@@ -518,11 +626,13 @@ local function bpStep()
         elseif bpPhase == "place" and allOcc then
             bpPhase = "break"
             breakStallStart = os.clock()
-        elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > 2.6 then
+        elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > (BP.mode == "TURBO" and 0.8 or 2.0) then
             bpPhase = "break"
             breakStallStart = os.clock()
         end
     end
+
+    local now = os.clock()
 
     if bpPhase == "break" then
         stopPlacing()
@@ -530,44 +640,58 @@ local function bpStep()
         placePhaseStart = 0
 
         if anyOcc then
-            if breakStallStart == 0 then breakStallStart = os.clock() end
+            if breakStallStart == 0 then breakStallStart = now end
             local target = nil
             for i, c in ipairs(cells) do
                 if occs[i] then target = c break end
             end
 
-            local mode = BP.breakMode
-            if mode == "AUTO" then
-                local stalled = os.clock() - breakStallStart
-                if autoStage == 1 and stalled > 2.5 then
-                    autoStage = 2
-                    breakStallStart = os.clock()
-                    bpStatus("KeyPunch macet, coba Klik Kiri Slot 1...")
-                elseif autoStage == 2 and stalled > 2.5 then
-                    autoStage = 3
-                    breakStallStart = os.clock()
-                    bpStatus("Klik Kiri macet, pindah ke Direct Hit...")
-                end
-                mode = (autoStage == 1 and "F") or (autoStage == 2 and "CLICK") or "DIRECT"
-            end
-
             lastAction = "break"
-            if mode == "DIRECT" then
+            if BP.mode == "TURBO" then
                 punchSet(false)
                 stopClickBreak()
-                if target and BlockAction and (os.clock() - lastDirectHit) >= 0.22 then
-                    lastDirectHit = os.clock()
-                    BlockAction:FireServer("Hit", target.x, target.y)
-                    bpStatus("Memecah (Direct Hit): " .. bpFrontText)
+                if not BlockAction then
+                    bpStatus("BlockAction remote tidak ditemukan")
+                    return
                 end
-            elseif mode == "CLICK" then
+                if target and (now - lastDirectHit) >= hitInterval() then
+                    lastDirectHit = now
+                    BlockAction:FireServer("Hit", target.x, target.y)
+                    bpStatus("Turbo Break: " .. bpFrontText)
+                end
+            elseif BP.mode == "CLICK" then
                 punchSet(false)
                 ensurePunchTool()
                 if target then clickBreakStep(target) end
             else
-                stopClickBreak()
-                punchSet(true)
-                bpStatus("Memecah (KeyPunch): " .. bpFrontText)
+                local stalled = now - breakStallStart
+                if autoStage == 1 and stalled > 2.2 then
+                    autoStage = 2
+                    breakStallStart = now
+                    bpStatus("KeyPunch macet, coba Klik Kiri Slot 1...")
+                elseif autoStage == 2 and stalled > 2.2 then
+                    autoStage = 3
+                    breakStallStart = now
+                    bpStatus("Klik Kiri macet, pindah ke Direct Hit...")
+                end
+
+                if autoStage == 3 then
+                    punchSet(false)
+                    stopClickBreak()
+                    if target and BlockAction and (now - lastDirectHit) >= hitInterval() then
+                        lastDirectHit = now
+                        BlockAction:FireServer("Hit", target.x, target.y)
+                        bpStatus("Memecah (Direct Hit): " .. bpFrontText)
+                    end
+                elseif autoStage == 2 then
+                    punchSet(false)
+                    ensurePunchTool()
+                    if target then clickBreakStep(target) end
+                else
+                    stopClickBreak()
+                    punchSet(true)
+                    bpStatus("Memecah (KeyPunch): " .. bpFrontText)
+                end
             end
         else
             punchSet(false)
@@ -580,15 +704,40 @@ local function bpStep()
         punchSet(false)
         stopClickBreak()
         breakStallStart = 0
-        if placePhaseStart == 0 then placePhaseStart = os.clock() end
+        if placePhaseStart == 0 then placePhaseStart = now end
 
         local target = nil
         for i = #cells, 1, -1 do
             if not occs[i] then target = cells[i] break end
         end
+
         if target then
             lastAction = "place"
-            placeStep(target)
+            if BP.mode == "TURBO" then
+                if not BlockAction then
+                    bpStatus("BlockAction remote tidak ditemukan")
+                    return
+                end
+                local itemId = getPlaceItemId()
+                if not itemId then
+                    bpStatus("Slot " .. BP.slot .. " kosong / stok blok habis")
+                    task.wait(0.25)
+                    return
+                end
+                local def = BlockConfig and BlockConfig.ById and BlockConfig.ById[itemId]
+                if def and def.Usable and not def.SprayHours and not def.Bait then
+                    bpStatus("Item di slot " .. BP.slot .. " bukan blok")
+                    task.wait(0.25)
+                    return
+                end
+                if (now - lastDirectPlace) >= 0.125 then
+                    lastDirectPlace = now
+                    BlockAction:FireServer("Place", target.x, target.y, itemId)
+                    bpStatus("Turbo Place: " .. tostring(itemId))
+                end
+            else
+                placeStepMouse(target)
+            end
         else
             stopPlacing()
             lastAction = nil
@@ -601,17 +750,23 @@ end
 
 task.spawn(function()
     while alive do
-        task.wait(0.05)
         if BP.autoBreak or BP.autoPlace then
+            RunService.Heartbeat:Wait()
             local ok, err = pcall(bpStep)
             if not ok then
                 bpReleaseAll()
                 bpStatus("Error: " .. tostring(err))
-                task.wait(1)
+                task.wait(0.5)
             end
-        elseif punching or placing or clickBreaking or lastOccs ~= nil then
-            bpReleaseAll()
-            bpStatus("Dimatikan")
+        else
+            if anchorLocked then
+                unlockAnchor()
+            end
+            if punching or placing or clickBreaking or lastOccs ~= nil then
+                bpReleaseAll()
+                bpStatus("Dimatikan")
+            end
+            task.wait(0.1)
         end
     end
 end)
@@ -1002,6 +1157,7 @@ end)
 local function cleanup()
     alive = false
     castJob = nil
+    unlockAnchor()
     pcall(bpReleaseAll)
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
@@ -1072,14 +1228,15 @@ end
 
 local function refreshBreakModeBtn()
     if not breakModeBtn then return end
-    if BP.breakMode == "AUTO" then
-        breakModeBtn.Text = "Auto (F -> Klik -> Direct)"
-    elseif BP.breakMode == "F" then
-        breakModeBtn.Text = "Punch Key (F / Shift)"
-    elseif BP.breakMode == "CLICK" then
-        breakModeBtn.Text = "Klik Kiri (Slot 1)"
+    if BP.mode == "TURBO" then
+        breakModeBtn.Text = "Turbo (Direct Remote)"
+        breakModeBtn.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
+    elseif BP.mode == "LEGIT" then
+        breakModeBtn.Text = "Legit (Auto F -> Klik)"
+        breakModeBtn.BackgroundColor3 = THEME.btn
     else
-        breakModeBtn.Text = "Direct Hit (Server)"
+        breakModeBtn.Text = "Klik Kiri (Slot 1)"
+        breakModeBtn.BackgroundColor3 = THEME.btn
     end
 end
 
@@ -1097,7 +1254,7 @@ local function buildUI()
         ui.Parent = LocalPlayer:WaitForChild("PlayerGui")
     end
 
-    local FULL_W, FULL_H = 330, 434
+    local FULL_W, FULL_H = 330, 474
     local main = Instance.new("Frame")
     main.Size = UDim2.fromOffset(FULL_W, FULL_H)
     main.Position = UDim2.new(1, -350, 0.5, -FULL_H / 2)
@@ -1108,7 +1265,6 @@ local function buildUI()
     addCorner(main, 12)
     addStroke(main, THEME.border, 1.2, 0.1)
 
-    -- Header
     local header = Instance.new("Frame")
     header.Size = UDim2.new(1, 0, 0, 44)
     header.BackgroundColor3 = THEME.headerTop
@@ -1179,7 +1335,6 @@ local function buildUI()
     end)
     headerBtn("X", -34, THEME.red, cleanup)
 
-    -- Segmented Tab Bar
     local tabBar = Instance.new("Frame")
     tabBar.Position = UDim2.fromOffset(12, 10)
     tabBar.Size = UDim2.new(1, -24, 0, 34)
@@ -1206,9 +1361,7 @@ local function buildUI()
     pageFish.Visible = false
     pageFish.Parent = pages
 
-    local activeTab = "BP"
     local tabBtns = {}
-
     local function makeTabBtn(id, label, xScale)
         local b = Instance.new("TextButton")
         b.Position = UDim2.new(xScale, 3, 0, 3)
@@ -1238,7 +1391,6 @@ local function buildUI()
     btnTabFish, fishTabBadge = makeTabBtn("FISH", "Auto Fish", 0.5)
 
     local function switchTab(id)
-        activeTab = id
         pageBP.Visible = (id == "BP")
         pageFish.Visible = (id == "FISH")
         for k, b in pairs(tabBtns) do
@@ -1255,7 +1407,6 @@ local function buildUI()
     btnTabFish.MouseButton1Click:Connect(function() switchTab("FISH") end)
     switchTab("BP")
 
-    -- Helper UI modern: Card Toggle Switch
     local function makeSwitchCard(parentFrame, y, text, tbl, key, listToTrack, onChange)
         local card = Instance.new("TextButton")
         card.Position = UDim2.fromOffset(12, y)
@@ -1321,7 +1472,6 @@ local function buildUI()
         end)
     end
 
-    -- Helper Stepper Card
     local function makeStepperCard(parentFrame, y, titleTxt, onDelta)
         local card = Instance.new("Frame")
         card.Position = UDim2.fromOffset(12, y)
@@ -1374,10 +1524,22 @@ local function buildUI()
     -- TAB 1: BREAK & PLACE
     --------------------------------------------------------
     makeSwitchCard(pageBP, 2, "Auto Break", BP, "autoBreak", nil, function(on)
-        if on then autoStage = 1; breakStallStart = 0 end
+        if on then
+            autoStage = 1
+            breakStallStart = 0
+            if not anchorLocked then lockAnchorNow() end
+        elseif not BP.autoPlace then
+            unlockAnchor()
+        end
     end)
     makeSwitchCard(pageBP, 46, "Auto Place", BP, "autoPlace", nil, function(on)
-        if on then slotChosen = false; placePhaseStart = 0 end
+        if on then
+            slotChosen = false
+            placePhaseStart = 0
+            if not anchorLocked then lockAnchorNow() end
+        elseif not BP.autoBreak then
+            unlockAnchor()
+        end
     end)
 
     slotLabel = makeStepperCard(pageBP, 90, "Slot Hotbar Blok", function(d) setSlot(BP.slot + d) end)
@@ -1385,8 +1547,61 @@ local function buildUI()
     setSlot(BP.slot)
     setWidth(BP.width)
 
+    -- Baris Pengunci Arah
+    local dirCard = Instance.new("Frame")
+    dirCard.Position = UDim2.fromOffset(12, 170)
+    dirCard.Size = UDim2.new(1, -24, 0, 34)
+    dirCard.BackgroundColor3 = THEME.card
+    dirCard.Parent = pageBP
+    addCorner(dirCard, 9)
+    addStroke(dirCard, THEME.border, 1, 0.35)
+
+    local dirLbl = Instance.new("TextLabel")
+    dirLbl.BackgroundTransparency = 1
+    dirLbl.Position = UDim2.fromOffset(12, 0)
+    dirLbl.Size = UDim2.fromOffset(76, 34)
+    dirLbl.Font = Enum.Font.GothamSemibold
+    dirLbl.Text = "Arah Target"
+    dirLbl.TextSize = 12
+    dirLbl.TextColor3 = THEME.muted
+    dirLbl.TextXAlignment = Enum.TextXAlignment.Left
+    dirLbl.Parent = dirCard
+
+    dirBtn = Instance.new("TextButton")
+    dirBtn.Position = UDim2.new(0, 92, 0.5, -12)
+    dirBtn.Size = UDim2.new(1, -100, 0, 24)
+    dirBtn.Font = Enum.Font.GothamBold
+    dirBtn.TextSize = 11
+    dirBtn.TextColor3 = THEME.text
+    dirBtn.Parent = dirCard
+    addCorner(dirBtn, 6)
+    refreshDirBtn()
+    dirBtn.MouseButton1Click:Connect(function()
+        if anchorLocked then
+            lockedDir = (lockedDir == 1) and -1 or 1
+            manualDir = lockedDir
+            LocalPlayer:SetAttribute("Facing2DLocal", lockedDir)
+            bpReleaseAll()
+        else
+            if manualDir == nil then
+                manualDir = 1
+            elseif manualDir == 1 then
+                manualDir = -1
+            else
+                manualDir = nil
+            end
+            if manualDir then
+                lockedDir = manualDir
+            else
+                lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+            end
+        end
+        refreshDirBtn()
+        refreshBPInfo()
+    end)
+
     local modeCard = Instance.new("Frame")
-    modeCard.Position = UDim2.fromOffset(12, 170)
+    modeCard.Position = UDim2.fromOffset(12, 210)
     modeCard.Size = UDim2.new(1, -24, 0, 34)
     modeCard.BackgroundColor3 = THEME.card
     modeCard.Parent = pageBP
@@ -1396,18 +1611,17 @@ local function buildUI()
     local modeLbl = Instance.new("TextLabel")
     modeLbl.BackgroundTransparency = 1
     modeLbl.Position = UDim2.fromOffset(12, 0)
-    modeLbl.Size = UDim2.fromOffset(80, 34)
+    modeLbl.Size = UDim2.fromOffset(76, 34)
     modeLbl.Font = Enum.Font.GothamSemibold
-    modeLbl.Text = "Mode Break"
+    modeLbl.Text = "Mode BFG"
     modeLbl.TextSize = 12
     modeLbl.TextColor3 = THEME.muted
     modeLbl.TextXAlignment = Enum.TextXAlignment.Left
     modeLbl.Parent = modeCard
 
     breakModeBtn = Instance.new("TextButton")
-    breakModeBtn.Position = UDim2.new(0, 96, 0.5, -12)
-    breakModeBtn.Size = UDim2.new(1, -104, 0, 24)
-    breakModeBtn.BackgroundColor3 = THEME.btn
+    breakModeBtn.Position = UDim2.new(0, 92, 0.5, -12)
+    breakModeBtn.Size = UDim2.new(1, -100, 0, 24)
     breakModeBtn.Font = Enum.Font.GothamBold
     breakModeBtn.TextSize = 11
     breakModeBtn.TextColor3 = THEME.text
@@ -1415,19 +1629,20 @@ local function buildUI()
     addCorner(breakModeBtn, 6)
     refreshBreakModeBtn()
     breakModeBtn.MouseButton1Click:Connect(function()
-        if BP.breakMode == "AUTO" then BP.breakMode = "F"
-        elseif BP.breakMode == "F" then BP.breakMode = "CLICK"
-        elseif BP.breakMode == "CLICK" then BP.breakMode = "DIRECT"
-        else BP.breakMode = "AUTO" end
+        if BP.mode == "TURBO" then BP.mode = "LEGIT"
+        elseif BP.mode == "LEGIT" then BP.mode = "CLICK"
+        else BP.mode = "TURBO" end
         autoStage = 1
         breakStallStart = 0
         punchSet(false)
+        stopPlacing()
         stopClickBreak()
         refreshBreakModeBtn()
+        refreshBPInfo()
     end)
 
     local bpBox = Instance.new("Frame")
-    bpBox.Position = UDim2.fromOffset(12, 212)
+    bpBox.Position = UDim2.fromOffset(12, 252)
     bpBox.Size = UDim2.new(1, -24, 0, 92)
     bpBox.BackgroundColor3 = THEME.inset
     bpBox.Parent = pageBP
@@ -1469,14 +1684,14 @@ local function buildUI()
 
     local bpHint = Instance.new("TextLabel")
     bpHint.BackgroundTransparency = 1
-    bpHint.Position = UDim2.fromOffset(14, 308)
+    bpHint.Position = UDim2.fromOffset(14, 348)
     bpHint.Size = UDim2.new(1, -28, 0, 26)
     bpHint.Font = Enum.Font.Gotham
     bpHint.TextSize = 11
     bpHint.TextColor3 = THEME.muted
     bpHint.TextWrapped = true
     bpHint.TextXAlignment = Enum.TextXAlignment.Left
-    bpHint.Text = "Berdiri menghadap tile, tutup backpack. Tekan RightCtrl untuk hide/show UI."
+    bpHint.Text = "Arah & posisi terkunci otomatis saat ON. Tekan RightCtrl untuk hide/show UI."
     bpHint.Parent = pageBP
 
     --------------------------------------------------------
@@ -1544,16 +1759,14 @@ local function buildUI()
     fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Script melepas tepat di zona Perfect dan melempar ulang otomatis."
     fishHint.Parent = pageFish
 
-    -- Init teks & status awal
     updateBPStats()
     refreshBPInfo()
-    bpStatus((BlockConfig and WorldGrid) and "Siap. Nyalakan Auto Break / Auto Place." or "Modul BlockConfig/WorldGrid tidak terbaca.")
+    bpStatus((BlockConfig and WorldGrid) and "Siap (Mode Turbo). Arah akan terkunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
 
     updateFishStats()
     fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
     refreshTabBadges()
 
-    -- Dragging header + keybind RightControl hide/show UI
     local dragging, dragStart, startPos = false, nil, nil
     header.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -1584,4 +1797,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub] siap dipakai. Perfect=" .. tostring(PERFECT))
+print("[GrowtopiaAutoHub v2.4] siap dipakai. Perfect=" .. tostring(PERFECT))
