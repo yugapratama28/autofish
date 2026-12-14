@@ -1,7 +1,7 @@
 --[[
-    GROWTOPIA AUTO HUB (Break & Place v2.5 + Adaptive Instant Auto Fish v2.8)
+    GROWTOPIA AUTO HUB (Break & Place v2.5 + Silent Instant Auto Fish v2.9)
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi saat ON, Auto-skip Lock/Bedrock)
-    - Tab 2: Auto Fish (Perfect Cast + Auto Tarik + Adaptive Instant Land mulai 0.6s)
+    - Tab 2: Auto Fish (Perfect Cast + Hidden Minigame + Instant Land tanpa notif "fish got away")
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -786,7 +786,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 5. ENGINE B: AUTO FISH (v2.8 + ADAPTIVE INSTANT LAND)
+-- 5. ENGINE B: AUTO FISH (v2.9 + SILENT INSTANT LAND)
 ------------------------------------------------------------
 local fishDown = false
 local fishHeldPos = nil
@@ -1045,7 +1045,7 @@ local function findMinigame()
         end
     end
     if not (bar and marker) then return nil end
-    return { panel = panel, label = label, bar = bar, marker = marker, progFill = progFill }
+    return { gui = gui, panel = panel, label = label, bar = bar, marker = marker, progFill = progFill }
 end
 
 local refs, reelHolding, lastX, vEst, warnedGui = nil, false, nil, 0, false
@@ -1053,6 +1053,7 @@ local fightStartClock = 0
 local instantLandedThisFight = false
 local lastInstantLandAttempt = 0
 local lastProgScale = 0.3
+local suppressMinigameUntil = 0
 
 local function setReelHold(want)
     if want and not reelHolding then
@@ -1065,12 +1066,36 @@ end
 
 track(RunService.RenderStepped:Connect(function(dt)
     if not alive then return end
+    local now = os.clock()
     local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
 
-    -- Coba tembak "Land" mulai 0.6s tiap 0.25s agar langsung menang begitu server mengizinkan
+    -- Sembunyikan UI minigame & matikan notif/suara "The fish got away..." saat Instant Catch aktif
+    if Fish.instantCatch and (isFight or now < suppressMinigameUntil) then
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            local mg = pg:FindFirstChild("FishingMinigame")
+            if mg then
+                if mg.Enabled then
+                    mg.Enabled = false
+                end
+                local loseSfx = mg:FindFirstChild("Lose")
+                if loseSfx and loseSfx:IsA("Sound") and loseSfx.IsPlaying then
+                    loseSfx:Stop()
+                end
+                if refs and refs.label and refs.label.Text == "The fish got away..." then
+                    refs.label.Text = ""
+                end
+            end
+            local hb = pg:FindFirstChild("BlockHotbar")
+            if hb and not hb.Enabled then
+                hb.Enabled = true
+            end
+        end
+    end
+
+    -- Coba tembak "Land" mulai 0.40s tiap 0.15s agar langsung menang di detik tercepat server
     if isFight and Fish.instantCatch and FishingAction then
-        local now = os.clock()
-        if fightStartClock > 0 and (now - fightStartClock) >= 0.6 and (now - lastInstantLandAttempt) >= 0.25 then
+        if fightStartClock > 0 and (now - fightStartClock) >= 0.40 and (now - lastInstantLandAttempt) >= 0.15 then
             lastInstantLandAttempt = now
             instantLandedThisFight = true
             FishingAction:FireServer("Land")
@@ -1121,7 +1146,11 @@ local function cycleEnded()
     if now - lastCycleEnd < 0.35 then return end
     lastCycleEnd = now
 
-    local recastDelay = Fish.instantCatch and 0.45 or (2.2 + math.random() * 1.4)
+    if Fish.instantCatch then
+        suppressMinigameUntil = now + 1.2
+    end
+
+    local recastDelay = Fish.instantCatch and 0.40 or (2.2 + math.random() * 1.4)
     pendingRecastAt = now + recastDelay
     pendingSince = now
 
@@ -1137,7 +1166,6 @@ local function cycleEnded()
                 fishStats.caught += 1
                 fishStatus("Ikan didapat!")
             elseif didInstant and finalProg > 0.05 then
-                -- Server menerima "Land" saat progress masih > 5% (FishingMinigame hanya salah tulis label)
                 fishStats.caught += 1
                 fishStatus("Instant Catch! Ikan didapat!")
             elseif txt == "The fish got away..." or finalProg <= 0.05 then
@@ -1158,7 +1186,7 @@ track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
         lastProgScale = 0.3
         fightStartClock = os.clock()
         lastInstantLandAttempt = 0
-        fishStatus(Fish.instantCatch and "Ikan nyangkut! Menarik + Instant Land..." or "Ikan menggigit! Menarik...")
+        fishStatus(Fish.instantCatch and "Ikan nyangkut! Silent Instant Catch..." or "Ikan menggigit! Menarik...")
     end
     if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
         cycleEnded()
@@ -1768,7 +1796,7 @@ local function buildUI()
     --------------------------------------------------------
     makeSwitchCard(pageFish, 2, "Auto Lempar (Perfect)", Fish, "autoCast", fishToggleRefreshers)
     makeSwitchCard(pageFish, 44, "Auto Tarik Ikan", Fish, "autoReel", fishToggleRefreshers)
-    makeSwitchCard(pageFish, 86, "Smart Instant Land", Fish, "instantCatch", fishToggleRefreshers, function(on)
+    makeSwitchCard(pageFish, 86, "Silent Instant Land", Fish, "instantCatch", fishToggleRefreshers, function(on)
         if on and not Fish.autoReel then
             Fish.autoReel = true
             refreshFishToggles()
@@ -1831,7 +1859,7 @@ local function buildUI()
     fishHint.TextWrapped = true
     fishHint.TextXAlignment = Enum.TextXAlignment.Left
     fishHint.TextYAlignment = Enum.TextYAlignment.Top
-    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Smart Instant Land mencoba Land tiap 0.25s mulai 0.6s sampai server menerimanya."
+    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Silent Instant Land menyembunyikan bar minigame & notif palsu."
     fishHint.Parent = pageFish
 
     updateBPStats()
@@ -1872,4 +1900,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub v2.8] siap dipakai. Perfect=" .. tostring(PERFECT))
+print("[GrowtopiaAutoHub v2.9] siap dipakai. Perfect=" .. tostring(PERFECT))
