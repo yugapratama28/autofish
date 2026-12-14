@@ -1,7 +1,7 @@
 --[[
-    GROWTOPIA AUTO HUB (Break & Place v2.5 + Smart Instant Auto Fish v2.7)
+    GROWTOPIA AUTO HUB (Break & Place v2.5 + Adaptive Instant Auto Fish v2.8)
     - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi saat ON, Auto-skip Lock/Bedrock)
-    - Tab 2: Auto Fish (Perfect Cast + Auto Tarik + Smart Instant Land sesuai FishFight)
+    - Tab 2: Auto Fish (Perfect Cast + Auto Tarik + Adaptive Instant Land mulai 0.6s)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -786,7 +786,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 5. ENGINE B: AUTO FISH (v2.7 + SMART INSTANT LAND)
+-- 5. ENGINE B: AUTO FISH (v2.8 + ADAPTIVE INSTANT LAND)
 ------------------------------------------------------------
 local fishDown = false
 local fishHeldPos = nil
@@ -1020,10 +1020,20 @@ local function findMinigame()
     end
     if not inner then return nil end
 
-    local track_, label
+    local track_, label, progFill
     for _, c in ipairs(inner:GetChildren()) do
-        if c:IsA("Frame") and c.Size.Y.Offset == 34 and not track_ then track_ = c end
-        if c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not label then label = c end
+        if c:IsA("Frame") and c.Size.Y.Offset == 34 and not track_ then
+            track_ = c
+        elseif c:IsA("Frame") and c.Size.Y.Offset == 6 and not progFill then
+            for _, sub in ipairs(c:GetChildren()) do
+                if sub:IsA("Frame") and sub.Size.Y.Scale == 1 then
+                    progFill = sub
+                    break
+                end
+            end
+        elseif c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not label then
+            label = c
+        end
     end
     if not track_ then return nil end
 
@@ -1035,27 +1045,14 @@ local function findMinigame()
         end
     end
     if not (bar and marker) then return nil end
-    return { panel = panel, label = label, bar = bar, marker = marker }
+    return { panel = panel, label = label, bar = bar, marker = marker, progFill = progFill }
 end
 
 local refs, reelHolding, lastX, vEst, warnedGui = nil, false, nil, 0, false
 local fightStartClock = 0
-local minLandWait = 1.6
 local instantLandedThisFight = false
 local lastInstantLandAttempt = 0
-
-local function computeMinLandWait()
-    local ff = LocalPlayer:GetAttribute("FishFight")
-    if typeof(ff) == "string" then
-        local _, _, upStr = string.match(ff, "^([%d%.]+)|([%d%.]+)|([%d%.]+)|")
-        local up = tonumber(upStr)
-        if up and up > 0.05 then
-            -- Di FishingMinigame: prog mulai dari 0.3 menuju 1.0 -> butuh (0.7 / up) detik
-            return math.max(0.55, 0.7 / up)
-        end
-    end
-    return 1.6
-end
+local lastProgScale = 0.3
 
 local function setReelHold(want)
     if want and not reelHolding then
@@ -1070,13 +1067,13 @@ track(RunService.RenderStepped:Connect(function(dt)
     if not alive then return end
     local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
 
+    -- Coba tembak "Land" mulai 0.6s tiap 0.25s agar langsung menang begitu server mengizinkan
     if isFight and Fish.instantCatch and FishingAction then
         local now = os.clock()
-        if fightStartClock > 0 and (now - fightStartClock) >= minLandWait and (now - lastInstantLandAttempt) >= 0.22 then
+        if fightStartClock > 0 and (now - fightStartClock) >= 0.6 and (now - lastInstantLandAttempt) >= 0.25 then
             lastInstantLandAttempt = now
             instantLandedThisFight = true
             FishingAction:FireServer("Land")
-            fishStatus("Smart Instant Land...")
         end
     end
 
@@ -1086,6 +1083,9 @@ track(RunService.RenderStepped:Connect(function(dt)
             refs = findMinigame()
         end
         if refs and refs.panel.Visible then
+            if refs.progFill then
+                lastProgScale = refs.progFill.Size.X.Scale
+            end
             local txt = refs.label and refs.label.Text or ""
             if txt ~= "GOT IT!" and txt ~= "The fish got away..." then
                 local x = refs.bar.Position.X.Scale
@@ -1127,17 +1127,22 @@ local function cycleEnded()
 
     if fightSeen then
         local didInstant = instantLandedThisFight
+        local finalProg = lastProgScale
         fightSeen = false
         instantLandedThisFight = false
         fightStartClock = 0
         task.delay(0.12, function()
             local txt = refs and refs.label and refs.label.Text or ""
-            if txt == "The fish got away..." then
+            if txt == "GOT IT!" then
+                fishStats.caught += 1
+                fishStatus("Ikan didapat!")
+            elseif didInstant and finalProg > 0.05 then
+                -- Server menerima "Land" saat progress masih > 5% (FishingMinigame hanya salah tulis label)
+                fishStats.caught += 1
+                fishStatus("Instant Catch! Ikan didapat!")
+            elseif txt == "The fish got away..." or finalProg <= 0.05 then
                 fishStats.lost += 1
                 fishStatus("Ikan lepas")
-            elseif txt == "GOT IT!" or didInstant then
-                fishStats.caught += 1
-                fishStatus(didInstant and "Instant Catch! Ikan didapat!" or "Ikan didapat!")
             end
             updateFishStats()
         end)
@@ -1150,14 +1155,10 @@ track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
         fightSeen = true
         warnedGui = false
         instantLandedThisFight = false
+        lastProgScale = 0.3
         fightStartClock = os.clock()
         lastInstantLandAttempt = 0
-        minLandWait = computeMinLandWait()
-        if Fish.instantCatch then
-            fishStatus(string.format("Ikan nyangkut! Tarik + Land dalam %.1fs...", minLandWait))
-        else
-            fishStatus("Ikan menggigit! Menarik...")
-        end
+        fishStatus(Fish.instantCatch and "Ikan nyangkut! Menarik + Instant Land..." or "Ikan menggigit! Menarik...")
     end
     if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
         cycleEnded()
@@ -1830,7 +1831,7 @@ local function buildUI()
     fishHint.TextWrapped = true
     fishHint.TextXAlignment = Enum.TextXAlignment.Left
     fishHint.TextYAlignment = Enum.TextYAlignment.Top
-    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Smart Instant Land menarik otomatis dan menembak Land di waktu tercepat yang diizinkan server."
+    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Smart Instant Land mencoba Land tiap 0.25s mulai 0.6s sampai server menerimanya."
     fishHint.Parent = pageFish
 
     updateBPStats()
@@ -1871,4 +1872,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub v2.7] siap dipakai. Perfect=" .. tostring(PERFECT))
+print("[GrowtopiaAutoHub v2.8] siap dipakai. Perfect=" .. tostring(PERFECT))
