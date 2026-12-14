@@ -1,11 +1,8 @@
 --[[
-    GROWTOPIA AUTO HUB (Break & Place v2.5 + Auto Fish v2)
-    Perbaikan v2.5:
-      - Koordinat BFG (lockedCx, lockedCy) & arah (lockedDir) tetap terkunci
-        di tempat awal walaupun karakter bergerak menjauh / tile keluar layar.
-      - Jika mode Legit/Klik aktif lalu player menjauh dari posisi awal,
-        otomatis beralih ke Direct Remote ke koordinat yang terkunci.
-      - Menambahkan tombol Re-Lock untuk mengunci ulang posisi baru kapan saja.
+    GROWTOPIA AUTO HUB (Break & Place v2.5 + Instant Auto Fish v2.6)
+    - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi saat ON, Auto-skip Lock/Bedrock)
+    - Tab 2: Auto Fish (Perfect Cast + Instant Catch via FishingAction "Land" + Fast Recast)
+    - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
 local Players = game:GetService("Players")
@@ -36,7 +33,7 @@ end
 ------------------------------------------------------------
 -- 1. Modul game & state bersama
 ------------------------------------------------------------
-local BlockConfig, WorldGrid, BlockAction
+local BlockConfig, WorldGrid, BlockAction, FishingAction
 pcall(function()
     BlockConfig = require(ReplicatedStorage:WaitForChild("BlockConfig", 5))
 end)
@@ -45,6 +42,9 @@ pcall(function()
 end)
 pcall(function()
     BlockAction = ReplicatedStorage:WaitForChild("BlockAction", 5)
+end)
+pcall(function()
+    FishingAction = ReplicatedStorage:WaitForChild("FishingAction", 5)
 end)
 
 local PERFECT = 0.85
@@ -74,6 +74,7 @@ local manualDir = nil
 local Fish = {
     autoCast = false,
     autoReel = false,
+    instantCatch = true,
     autoRecast = false,
 }
 local fishStats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
@@ -254,8 +255,6 @@ local function isPlayerAtAnchor()
     return cx == lockedCx and cy == lockedCy
 end
 
--- Saat berdiri di anchor dan memakai mode mouse/key, tahan Facing2DLocal agar kursor tidak membalik arah.
--- Jika player sengaja berjalan menjauh, bebaskan arah visual supaya tidak mengganggu jalan.
 track(RunService.RenderStepped:Connect(function()
     if not alive then return end
     if anchorLocked then
@@ -625,7 +624,6 @@ local function bpStep()
     end
     if brokeSomething then breakStallStart = os.clock() end
 
-    -- Jika player menjauh dari titik awal, paksa jalur Direct agar tetap bekerja di titik awal
     local movedAway = not isPlayerAtAnchor()
     local effectiveMode = (movedAway and "TURBO") or BP.mode
 
@@ -788,7 +786,7 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 5. ENGINE B: AUTO FISH (v2)
+-- 5. ENGINE B: AUTO FISH (v2.6 + INSTANT CATCH)
 ------------------------------------------------------------
 local fishDown = false
 local fishHeldPos = nil
@@ -843,10 +841,11 @@ local function startCastJob()
     if castJob then return end
     local now = os.clock()
     local holding = fishDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+    local delayPress = Fish.instantCatch and 0.02 or (0.15 + math.random() * 0.2)
     castJob = {
         start = now,
         pressed = holding,
-        pressAt = now + 0.15 + math.random() * 0.2,
+        pressAt = now + delayPress,
         pressTime = holding and now or nil,
         prev = 0,
         lastP = 0,
@@ -1040,6 +1039,8 @@ local function findMinigame()
 end
 
 local refs, reelHolding, lastX, vEst, warnedGui = nil, false, nil, 0, false
+local instantLandedThisFight = false
+local lastInstantLandAttempt = 0
 
 local function setReelHold(want)
     if want and not reelHolding then
@@ -1052,17 +1053,24 @@ end
 
 track(RunService.RenderStepped:Connect(function(dt)
     if not alive then return end
-    local fighting = Fish.autoReel and LocalPlayer:GetAttribute("FishState") == "fight"
+    local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
+
+    -- Retry Instant Catch jika FishState belum langsung selesai di tembakan pertama
+    if isFight and Fish.instantCatch and FishingAction then
+        local now = os.clock()
+        if now - lastInstantLandAttempt >= 0.25 then
+            lastInstantLandAttempt = now
+            instantLandedThisFight = true
+            FishingAction:FireServer("Land")
+        end
+    end
+
+    local fighting = Fish.autoReel and isFight
     if fighting then
         if not (refs and refs.bar.Parent and refs.marker.Parent) then
             refs = findMinigame()
         end
-        if not refs then
-            if not warnedGui then
-                warnedGui = true
-                fishStatus("GUI minigame tidak ditemukan")
-            end
-        elseif refs.panel.Visible then
+        if refs and refs.panel.Visible then
             local txt = refs.label and refs.label.Text or ""
             if txt ~= "GOT IT!" and txt ~= "The fish got away..." then
                 local x = refs.bar.Position.X.Scale
@@ -1080,6 +1088,9 @@ track(RunService.RenderStepped:Connect(function(dt)
                 lastX = x
                 return
             end
+        elseif not refs and not Fish.instantCatch and not warnedGui then
+            warnedGui = true
+            fishStatus("GUI minigame tidak ditemukan")
         end
     end
     setReelHold(false)
@@ -1093,21 +1104,25 @@ local lastCycleEnd, pendingRecastAt, pendingSince = 0, nil, 0
 
 local function cycleEnded()
     local now = os.clock()
-    if now - lastCycleEnd < 1 then return end
+    if now - lastCycleEnd < 0.35 then return end
     lastCycleEnd = now
-    pendingRecastAt = now + 2.2 + math.random() * 1.4
+
+    local recastDelay = Fish.instantCatch and 0.45 or (2.2 + math.random() * 1.4)
+    pendingRecastAt = now + recastDelay
     pendingSince = now
 
     if fightSeen then
+        local didInstant = instantLandedThisFight
         fightSeen = false
-        task.delay(0.15, function()
+        instantLandedThisFight = false
+        task.delay(0.12, function()
             local txt = refs and refs.label and refs.label.Text or ""
-            if txt == "GOT IT!" then
-                fishStats.caught += 1
-                fishStatus("Ikan didapat!")
-            elseif txt == "The fish got away..." then
+            if txt == "The fish got away..." then
                 fishStats.lost += 1
                 fishStatus("Ikan lepas")
+            elseif txt == "GOT IT!" or didInstant then
+                fishStats.caught += 1
+                fishStatus(didInstant and "Instant Catch! Ikan didapat!" or "Ikan didapat!")
             end
             updateFishStats()
         end)
@@ -1119,7 +1134,16 @@ track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
     if st == "fight" then
         fightSeen = true
         warnedGui = false
-        fishStatus("Ikan menggigit! Menarik...")
+        instantLandedThisFight = false
+        if Fish.instantCatch and FishingAction then
+            -- Tembak "Land" seketika sebelum FishingMinigame terbuka (0.55s delay di game)
+            lastInstantLandAttempt = os.clock()
+            instantLandedThisFight = true
+            FishingAction:FireServer("Land")
+            fishStatus("Ikan nyangkut! Instant Catch...")
+        else
+            fishStatus("Ikan menggigit! Menarik...")
+        end
     end
     if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
         cycleEnded()
@@ -1129,7 +1153,7 @@ end))
 
 task.spawn(function()
     while alive do
-        task.wait(0.25)
+        task.wait(0.1)
         local now = os.clock()
 
         if awaitingCastSince and now - awaitingCastSince > 4 then
@@ -1141,7 +1165,7 @@ task.spawn(function()
                 refreshTabBadges()
                 fishStatus("Lempar ulang dimatikan (3x gagal)")
             else
-                pendingRecastAt = now + 2 + math.random() * 1.5
+                pendingRecastAt = now + (Fish.instantCatch and 0.6 or (2 + math.random() * 1.5))
                 pendingSince = now
             end
         end
@@ -1563,7 +1587,6 @@ local function buildUI()
     setSlot(BP.slot)
     setWidth(BP.width)
 
-    -- Baris Pengunci Arah + Re-Lock Posisi
     local dirCard = Instance.new("Frame")
     dirCard.Position = UDim2.fromOffset(12, 170)
     dirCard.Size = UDim2.new(1, -24, 0, 34)
@@ -1729,15 +1752,16 @@ local function buildUI()
     -- TAB 2: AUTO FISH
     --------------------------------------------------------
     makeSwitchCard(pageFish, 2, "Auto Lempar (Perfect)", Fish, "autoCast", fishToggleRefreshers)
-    makeSwitchCard(pageFish, 46, "Auto Tarik Ikan", Fish, "autoReel", fishToggleRefreshers)
-    makeSwitchCard(pageFish, 90, "Auto Lempar Ulang", Fish, "autoRecast", fishToggleRefreshers, function(on)
+    makeSwitchCard(pageFish, 44, "Auto Tarik Ikan", Fish, "autoReel", fishToggleRefreshers)
+    makeSwitchCard(pageFish, 86, "Instant Catch (Skip Minigame)", Fish, "instantCatch", fishToggleRefreshers)
+    makeSwitchCard(pageFish, 128, "Auto Lempar Ulang", Fish, "autoRecast", fishToggleRefreshers, function(on)
         if on and not Fish.autoCast then
             fishStatus("Nyalakan Auto Lempar juga agar lempar ulang jalan")
         end
     end)
 
     local fishBox = Instance.new("Frame")
-    fishBox.Position = UDim2.fromOffset(12, 140)
+    fishBox.Position = UDim2.fromOffset(12, 174)
     fishBox.Size = UDim2.new(1, -24, 0, 108)
     fishBox.BackgroundColor3 = THEME.inset
     fishBox.Parent = pageFish
@@ -1779,15 +1803,15 @@ local function buildUI()
 
     local fishHint = Instance.new("TextLabel")
     fishHint.BackgroundTransparency = 1
-    fishHint.Position = UDim2.fromOffset(14, 256)
-    fishHint.Size = UDim2.new(1, -28, 0, 44)
+    fishHint.Position = UDim2.fromOffset(14, 290)
+    fishHint.Size = UDim2.new(1, -28, 0, 50)
     fishHint.Font = Enum.Font.Gotham
     fishHint.TextSize = 11
     fishHint.TextColor3 = THEME.muted
     fishHint.TextWrapped = true
     fishHint.TextXAlignment = Enum.TextXAlignment.Left
     fishHint.TextYAlignment = Enum.TextYAlignment.Top
-    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Script melepas tepat di zona Perfect dan melempar ulang otomatis."
+    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Saat ikan nyangkut, Instant Catch langsung menarik tanpa menunggu minigame."
     fishHint.Parent = pageFish
 
     updateBPStats()
@@ -1828,4 +1852,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub v2.5] siap dipakai. Perfect=" .. tostring(PERFECT))
+print("[GrowtopiaAutoHub v2.6] siap dipakai. Perfect=" .. tostring(PERFECT))
