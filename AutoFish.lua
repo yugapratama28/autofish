@@ -1,7 +1,8 @@
 --[[
-    GROWTOPIA AUTO HUB (Break & Place v2.5 + Silent Instant Auto Fish v2.9)
-    - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi saat ON, Auto-skip Lock/Bedrock)
-    - Tab 2: Auto Fish (Perfect Cast + Hidden Minigame + Instant Land tanpa notif "fish got away")
+    GROWTOPIA AUTO HUB v3.0
+    - Tab 1: Break & Place (Turbo 60Hz, Lock Arah & Posisi, Auto-skip Lock/Bedrock)
+    - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land)
+    - Tab 3: Auto Surgery (AI Solver 13 Tools + Auto Close + Opsional Auto Wrench Surg-E)
     - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
@@ -62,7 +63,7 @@ local BP = {
     autoPlace = false,
     slot = 2,
     width = 2,
-    mode = "TURBO", -- "TURBO" | "LEGIT" | "CLICK"
+    mode = "TURBO",
 }
 local bpStats = { broken = 0, placed = 0 }
 
@@ -78,6 +79,14 @@ local Fish = {
     autoRecast = false,
 }
 local fishStats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
+
+local Surg = {
+    autoSolve = false,
+    autoClose = true,
+    autoWrench = false,
+    delay = 0.35,
+}
+local surgStats = { success = 0, fail = 0, actions = 0 }
 
 ------------------------------------------------------------
 -- 2. Input virtual bersama (keyboard & mouse)
@@ -147,6 +156,29 @@ local function sendMouseRaw(down, x, y, preferExec)
     return false
 end
 
+local function clickGuiButton(btn)
+    if not (btn and btn.Parent and btn.Visible) then return false end
+    if typeof(firesignal) == "function" then
+        local ok = pcall(firesignal, btn.Activated)
+        if ok then return true end
+    end
+    local pos = btn.AbsolutePosition
+    local sz = btn.AbsoluteSize
+    local cx = pos.X + sz.X / 2
+    local cy = pos.Y + sz.Y / 2
+    lastScriptMouseClock = os.clock()
+    if VIM then
+        local ok = pcall(function()
+            VIM:SendMouseMoveEvent(cx, cy, game)
+            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.02)
+            VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+        end)
+        if ok then return true end
+    end
+    return false
+end
+
 local function slotKeyCode(n)
     local want = Enum.KeyCode.One.Value + (n - 1)
     for _, kc in ipairs(Enum.KeyCode:GetEnumItems()) do
@@ -163,8 +195,9 @@ end
 local ui
 local bpStatusLabel, bpInfoLabel, bpStatsLabel, slotLabel, widthLabel, breakModeBtn, dirBtn
 local fishStatusLabel, fishStatsLabel
+local surgStatusLabel, surgInfoLabel, surgStatsLabel, surgDelayLabel
 local fishToggleRefreshers = {}
-local bpTabBadge, fishTabBadge
+local bpTabBadge, fishTabBadge, surgTabBadge
 
 local bpFrontText = "-"
 local keyMode = "Turbo"
@@ -172,9 +205,7 @@ local activeLayerIsBack = false
 local slotItemCache = {}
 
 local function bpStatus(text)
-    if bpStatusLabel then
-        bpStatusLabel.Text = "Status: " .. text
-    end
+    if bpStatusLabel then bpStatusLabel.Text = "Status: " .. text end
 end
 
 local function refreshBPInfo()
@@ -210,9 +241,7 @@ local function updateBPStats()
 end
 
 local function fishStatus(text)
-    if fishStatusLabel then
-        fishStatusLabel.Text = "Status: " .. text
-    end
+    if fishStatusLabel then fishStatusLabel.Text = "Status: " .. text end
 end
 
 local function updateFishStats()
@@ -222,19 +251,29 @@ local function updateFishStats()
     end
 end
 
-local function refreshFishToggles()
-    for _, fn in ipairs(fishToggleRefreshers) do
-        fn()
+local function surgStatus(text)
+    if surgStatusLabel then surgStatusLabel.Text = "Status: " .. text end
+end
+
+local function surgInfo(text)
+    if surgInfoLabel then surgInfoLabel.Text = text end
+end
+
+local function updateSurgStats()
+    if surgStatsLabel then
+        surgStatsLabel.Text = string.format("Sukses: %d  |  Gagal: %d  |  Aksi: %d",
+            surgStats.success, surgStats.fail, surgStats.actions)
     end
 end
 
+local function refreshFishToggles()
+    for _, fn in ipairs(fishToggleRefreshers) do fn() end
+end
+
 local function refreshTabBadges()
-    if bpTabBadge then
-        bpTabBadge.Visible = (BP.autoBreak or BP.autoPlace)
-    end
-    if fishTabBadge then
-        fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast)
-    end
+    if bpTabBadge then bpTabBadge.Visible = (BP.autoBreak or BP.autoPlace) end
+    if fishTabBadge then fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast) end
+    if surgTabBadge then surgTabBadge.Visible = (Surg.autoSolve or Surg.autoWrench) end
 end
 
 ------------------------------------------------------------
@@ -278,11 +317,7 @@ local function lockAnchorNow()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
     lockedCx, lockedCy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
-    if manualDir then
-        lockedDir = manualDir
-    else
-        lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-    end
+    lockedDir = manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
     anchorLocked = true
     refreshDirBtn()
     refreshBPInfo()
@@ -308,6 +343,18 @@ local function ensurePunchTool()
     return LocalPlayer:GetAttribute("HotbarTool") == "Punch"
 end
 
+local function ensureWrenchTool()
+    local tool = LocalPlayer:GetAttribute("HotbarTool")
+    if tool == "Wrench" then return true end
+    tapKey(slotKeyCode(1))
+    task.wait(0.12)
+    if LocalPlayer:GetAttribute("HotbarTool") == "Punch" then
+        tapKey(slotKeyCode(1))
+        task.wait(0.12)
+    end
+    return LocalPlayer:GetAttribute("HotbarTool") == "Wrench"
+end
+
 local function ensureBlockSlot()
     if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then
         return true
@@ -318,9 +365,7 @@ local function ensureBlockSlot()
 end
 
 local function getPlaceItemId()
-    if slotItemCache[BP.slot] then
-        return slotItemCache[BP.slot]
-    end
+    if slotItemCache[BP.slot] then return slotItemCache[BP.slot] end
     tapKey(slotKeyCode(BP.slot))
     local t0 = os.clock()
     while alive and os.clock() - t0 < 0.25 do
@@ -349,27 +394,22 @@ local function useAttrMode(why)
     sendKey(false, punchKey())
     keyMode = "ATTR"
     refreshBPInfo()
-    if punching then
-        LocalPlayer:SetAttribute("KeyPunchHeld", true)
-    end
+    if punching then LocalPlayer:SetAttribute("KeyPunchHeld", true) end
     bpStatus(why)
 end
 
 local function punchSet(on)
     if on == punching then return end
     punching = on
-
     if keyMode == "ATTR" then
         LocalPlayer:SetAttribute("KeyPunchHeld", on)
         return
     end
-
     if not sendKey(on, punchKey()) then
         useAttrMode("Tombol virtual gagal, pakai atribut KeyPunchHeld")
         LocalPlayer:SetAttribute("KeyPunchHeld", on)
         return
     end
-
     if on then
         task.delay(0.45, function()
             if alive and punching and keyMode == "VIM"
@@ -411,19 +451,14 @@ end
 local function frontCells()
     if not BlockConfig then return nil end
     if not anchorLocked or not lockedCx or not lockedCy then
-        if not lockAnchorNow() then
-            return nil
-        end
+        if not lockAnchorNow() then return nil end
     end
-
     local cells = {}
     for d = 1, BP.width do
         local gx = lockedCx + lockedDir * d
         if BlockConfig.InBounds(gx, lockedCy) then
             local fg = WorldGrid and WorldGrid.get(gx, lockedCy, false)
-            if isProtectedBlock(fg) then
-                break
-            end
+            if isProtectedBlock(fg) then break end
             table.insert(cells, { x = gx, y = lockedCy })
         end
     end
@@ -457,19 +492,13 @@ local function aimAt(gx, gy)
         local sp = cellScreenPos(gx, gy)
         if not sp then return false, "tile depan di luar layar" end
         local target = sp + aimOffset
-        if not moveMouse(target.X, target.Y) then
-            return false, "mouse virtual tidak bisa digerakkan"
-        end
+        if not moveMouse(target.X, target.Y) then return false, "mouse virtual tidak bisa digerakkan" end
         task.wait(0.03)
         local cx, cy = cellUnderMouse()
-        if cx == gx and cy == gy then
-            return true, target
-        end
+        if cx == gx and cy == gy then return true, target end
         local actual = UserInputService:GetMouseLocation()
         local diff = target - actual
-        if diff.Magnitude > 150 then
-            return false, "kursor tidak mengikuti mouse virtual"
-        end
+        if diff.Magnitude > 150 then return false, "kursor tidak mengikuti mouse virtual" end
         aimOffset = diff
     end
     return false, "kursor tidak mengarah ke tile depan"
@@ -521,12 +550,10 @@ local function placeStepMouse(c)
         slotChosen = true
         return
     end
-
     if placing and placeCell and (placeCell.x ~= c.x or placeCell.y ~= c.y) then
         stopPlacing()
         return
     end
-
     if not placing then
         local ok, info = aimAt(c.x, c.y)
         if not ok then
@@ -542,7 +569,6 @@ local function placeStepMouse(c)
         bpStatus("Menaruh blok...")
         return
     end
-
     if os.clock() - placeStart > 1.8 then
         stopPlacing()
         slotChosen = false
@@ -647,12 +673,10 @@ local function bpStep()
     end
 
     local now = os.clock()
-
     if bpPhase == "break" then
         stopPlacing()
         slotChosen = false
         placePhaseStart = 0
-
         if anyOcc then
             if breakStallStart == 0 then breakStallStart = now end
             local target = nil
@@ -664,10 +688,7 @@ local function bpStep()
             if effectiveMode == "TURBO" then
                 punchSet(false)
                 stopClickBreak()
-                if not BlockAction then
-                    bpStatus("BlockAction remote tidak ditemukan")
-                    return
-                end
+                if not BlockAction then bpStatus("BlockAction remote tidak ditemukan") return end
                 if target and (now - lastDirectHit) >= hitInterval() then
                     lastDirectHit = now
                     BlockAction:FireServer("Hit", target.x, target.y)
@@ -688,7 +709,6 @@ local function bpStep()
                     breakStallStart = now
                     bpStatus("Klik Kiri macet, pindah ke Direct Hit...")
                 end
-
                 if autoStage == 3 then
                     punchSet(false)
                     stopClickBreak()
@@ -728,10 +748,7 @@ local function bpStep()
         if target then
             lastAction = "place"
             if effectiveMode == "TURBO" then
-                if not BlockAction then
-                    bpStatus("BlockAction remote tidak ditemukan")
-                    return
-                end
+                if not BlockAction then bpStatus("BlockAction remote tidak ditemukan") return end
                 local itemId = getPlaceItemId()
                 if not itemId then
                     bpStatus("Slot " .. BP.slot .. " kosong / stok blok habis")
@@ -773,9 +790,7 @@ task.spawn(function()
                 task.wait(0.5)
             end
         else
-            if anchorLocked then
-                unlockAnchor()
-            end
+            if anchorLocked then unlockAnchor() end
             if punching or placing or clickBreaking or lastOccs ~= nil then
                 bpReleaseAll()
                 bpStatus("Dimatikan")
@@ -1069,15 +1084,12 @@ track(RunService.RenderStepped:Connect(function(dt)
     local now = os.clock()
     local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
 
-    -- Sembunyikan UI minigame & matikan notif/suara "The fish got away..." saat Instant Catch aktif
     if Fish.instantCatch and (isFight or now < suppressMinigameUntil) then
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
         if pg then
             local mg = pg:FindFirstChild("FishingMinigame")
             if mg then
-                if mg.Enabled then
-                    mg.Enabled = false
-                end
+                if mg.Enabled then mg.Enabled = false end
                 local loseSfx = mg:FindFirstChild("Lose")
                 if loseSfx and loseSfx:IsA("Sound") and loseSfx.IsPlaying then
                     loseSfx:Stop()
@@ -1087,13 +1099,10 @@ track(RunService.RenderStepped:Connect(function(dt)
                 end
             end
             local hb = pg:FindFirstChild("BlockHotbar")
-            if hb and not hb.Enabled then
-                hb.Enabled = true
-            end
+            if hb and not hb.Enabled then hb.Enabled = true end
         end
     end
 
-    -- Coba tembak "Land" mulai 0.40s tiap 0.15s agar langsung menang di detik tercepat server
     if isFight and Fish.instantCatch and FishingAction then
         if fightStartClock > 0 and (now - fightStartClock) >= 0.40 and (now - lastInstantLandAttempt) >= 0.15 then
             lastInstantLandAttempt = now
@@ -1145,12 +1154,9 @@ local function cycleEnded()
     local now = os.clock()
     if now - lastCycleEnd < 0.35 then return end
     lastCycleEnd = now
+    if Fish.instantCatch then suppressMinigameUntil = now + 1.2 end
 
-    if Fish.instantCatch then
-        suppressMinigameUntil = now + 1.2
-    end
-
-    local recastDelay = Fish.instantCatch and 0.40 or (2.2 + math.random() * 1.4)
+    local recastDelay = Fish.instantCatch and 0.05 or (2.2 + math.random() * 1.4)
     pendingRecastAt = now + recastDelay
     pendingSince = now
 
@@ -1196,7 +1202,7 @@ end))
 
 task.spawn(function()
     while alive do
-        task.wait(0.1)
+        task.wait(0.03)
         local now = os.clock()
 
         if awaitingCastSince and now - awaitingCastSince > 4 then
@@ -1208,7 +1214,7 @@ task.spawn(function()
                 refreshTabBadges()
                 fishStatus("Lempar ulang dimatikan (3x gagal)")
             else
-                pendingRecastAt = now + (Fish.instantCatch and 0.6 or (2 + math.random() * 1.5))
+                pendingRecastAt = now + (Fish.instantCatch and 0.5 or (2 + math.random() * 1.5))
                 pendingSince = now
             end
         end
@@ -1235,7 +1241,414 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 6. Cleanup total
+-- 6. ENGINE C: AUTO SURGERY (AI Solver 13 Tools)
+------------------------------------------------------------
+local labKitDone = false
+local countedResultForOpen = false
+local lastSurgStepClock = 0
+
+track(LocalPlayer:GetAttributeChangedSignal("SurgeryRequest"):Connect(function()
+    if typeof(LocalPlayer:GetAttribute("SurgeryRequest")) == "string" then
+        labKitDone = false
+        countedResultForOpen = false
+    end
+end))
+
+local function readSurgeryUI()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("SurgeryUI")
+    if not (sg and sg.Enabled) then return nil end
+
+    -- Cari panel utama (Frame size 880x540)
+    local mainPanel
+    for _, ch in ipairs(sg:GetChildren()) do
+        if ch:IsA("Frame") and ch.Size == UDim2.fromOffset(880, 540) then
+            mainPanel = ch
+            break
+        end
+    end
+    if not mainPanel then return nil end
+
+    local leftCard, toolsCard, logLabel, resultOverlay, closeBtn, skillText
+    for _, ch in ipairs(mainPanel:GetChildren()) do
+        if ch:IsA("Frame") then
+            if ch.Size == UDim2.fromOffset(372, 392) then
+                leftCard = ch
+            elseif ch.Size == UDim2.fromOffset(476, 392) then
+                toolsCard = ch
+            elseif ch.Size == UDim2.new(1, 0, 0, 60) then
+                -- Header -> Skill frame
+                for _, d in ipairs(ch:GetDescendants()) do
+                    if d:IsA("TextLabel") and d.TextXAlignment == Enum.TextXAlignment.Right and d.Text:find("/", 1, true) then
+                        skillText = d.Text
+                    end
+                end
+            elseif ch.Size == UDim2.new(1, -168, 0, 50) then
+                for _, sub in ipairs(ch:GetChildren()) do
+                    if sub:IsA("TextLabel") then logLabel = sub break end
+                end
+            elseif ch.ZIndex >= 20 then
+                resultOverlay = ch
+            end
+        end
+    end
+    if not (leftCard and toolsCard) then return nil end
+
+    -- Cek overlay hasil selesai (SURGERY SUCCESSFUL / FAILED)
+    local resultState, resultTitle = nil, nil
+    if resultOverlay and resultOverlay.Visible then
+        for _, d in ipairs(resultOverlay:GetDescendants()) do
+            if d:IsA("TextLabel") and (d.Text:find("SURGERY", 1, true)) then
+                resultTitle = d.Text
+                resultState = d.Text:find("SUCCESS", 1, true) and "success" or "fail"
+            elseif d:IsA("TextButton") and d.Text == "Close" then
+                closeBtn = d
+            end
+        end
+    end
+
+    -- Baca Diagnosis, Pulse, dan 8 Status Badge di leftCard
+    local diagText, pulseText = "", ""
+    local badges = {}
+    for _, ch in ipairs(leftCard:GetChildren()) do
+        if ch:IsA("TextLabel") and ch.Position == UDim2.fromOffset(102, 30) then
+            diagText = ch.Text
+        elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 60) then
+            for _, sub in ipairs(ch:GetChildren()) do
+                if sub:IsA("TextLabel") and sub.Position == UDim2.new(1, -104, 0, 30) then
+                    pulseText = sub.Text
+                    break
+                end
+            end
+        elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 156) then
+            for _, cell in ipairs(ch:GetChildren()) do
+                if cell:IsA("Frame") then
+                    local keyName, valName
+                    for _, lbl in ipairs(cell:GetChildren()) do
+                        if lbl:IsA("TextLabel") then
+                            if lbl.Position == UDim2.fromOffset(8, 2) then
+                                keyName = lbl.Text
+                            elseif lbl.Position == UDim2.fromOffset(6, 14) then
+                                valName = lbl.Text
+                            end
+                        end
+                    end
+                    if keyName and valName then
+                        badges[keyName] = valName
+                    end
+                end
+            end
+        end
+    end
+
+    -- Baca daftar 13 tombol tool + jumlah stok + tombol FIX IT!
+    local toolsList = (BlockConfig and BlockConfig.Surgery and BlockConfig.Surgery.Tools) or {}
+    local toolBtns, toolCounts, fixBtn = {}, {}, nil
+    for _, ch in ipairs(toolsCard:GetChildren()) do
+        if ch:IsA("Frame") and ch.Size == UDim2.fromOffset(448, 276) then
+            for _, btn in ipairs(ch:GetChildren()) do
+                if btn:IsA("TextButton") then
+                    local tid = toolsList[btn.LayoutOrder]
+                    if tid then
+                        toolBtns[tid] = btn
+                        local cnt = 0
+                        for _, sub in ipairs(btn:GetChildren()) do
+                            if sub:IsA("TextLabel") and sub.Text:sub(1, 1) == "x" then
+                                cnt = tonumber(string.match(sub.Text, "%d+")) or 0
+                                break
+                            end
+                        end
+                        toolCounts[tid] = cnt
+                    end
+                end
+            end
+        elseif ch:IsA("TextButton") and ch.Size == UDim2.fromOffset(448, 40) then
+            fixBtn = ch
+        end
+    end
+
+    return {
+        sg = sg,
+        diag = diagText,
+        skill = skillText or "0 / 100",
+        pulse = pulseText,
+        badges = badges,
+        log = logLabel and logLabel.Text or "",
+        toolBtns = toolBtns,
+        toolCounts = toolCounts,
+        fixBtn = fixBtn,
+        resultState = resultState,
+        resultTitle = resultTitle,
+        closeBtn = closeBtn,
+    }
+end
+
+local function chooseSurgeryTool(st)
+    local b = st.badges
+    local statusTxt = b.STATUS or ""
+    if statusTxt == "..." or statusTxt == "" then
+        return nil, nil, "Menunggu data pasien..."
+    end
+
+    local cnt = st.toolCounts
+    local function has(id) return (cnt[id] or 0) > 0 and st.toolBtns[id] ~= nil end
+
+    -- Jika log sebelumnya menyebut butuh Lab Kit, reset flag labKitDone
+    if string.find(string.lower(st.log), "lab", 1, true) then
+        labKitDone = false
+    end
+
+    -- Parse incisions: "1 / 2 needed" atau "1"
+    local incTxt = b.INCISIONS or "0"
+    local inc = tonumber(string.match(incTxt, "^(%d+)")) or 0
+    local needInc = tonumber(string.match(incTxt, "/%s*(%d+)"))
+
+    -- Parse bones: "Use Ultrasound", "OK", "1 broken, 1 shattered"
+    local bonesTxt = b.BONES or ""
+    local needUltrasound = (bonesTxt == "Use Ultrasound")
+    local broken = tonumber(string.match(bonesTxt, "(%d+)%s*broken")) or 0
+    local shattered = tonumber(string.match(bonesTxt, "(%d+)%s*shattered")) or 0
+
+    local visTxt = b.VISIBILITY or ""
+    local bleedTxt = b.BLEEDING or ""
+    local dirtTxt = b["OPERATION SITE"] or ""
+    local feverTxt = b.FEVER or ""
+    local tempNum = tonumber(string.match(b.TEMPERATURE or "", "([%d%.]+)")) or 98.6
+    local pulseTxt = st.pulse or ""
+
+    local isAwake = (statusTxt == "Awake")
+    local isComingTo = (statusTxt == "Coming to")
+    local isNearComa = (statusTxt == "Near coma")
+    local isAsleep = string.sub(statusTxt, 1, 6) == "Asleep"
+    local sleepLeft = tonumber(string.match(statusTxt, "%((%d+)%)")) or 0
+    local canFix = st.fixBtn and st.fixBtn.Visible and st.fixBtn.Active
+
+    -- 1. DARURAT: Jantung berhenti!
+    if statusTxt:find("HEART STOPPED", 1, true) or pulseTxt == "FLATLINE!" then
+        if has("SurgDefib") then return "TOOL", "SurgDefib", "Jantung berhenti -> Defibrillator" end
+        return nil, nil, "Butuh Surgical Defibrillator (habis)!"
+    end
+
+    -- 2. DARURAT: Pulse sangat lemah
+    if pulseTxt == "Very weak" and has("SurgTransfusion") then
+        return "TOOL", "SurgTransfusion", "Pulse Very weak -> Transfusion"
+    end
+
+    -- 3. Jarak pandang terhalang total -> Sponge
+    if visTxt:find("Can't see", 1, true) and has("SurgSponge") then
+        return "TOOL", "SurgSponge", "Darah menutupi pandangan -> Sponge"
+    end
+
+    -- 4. Pendarahan parah ("Quick!")
+    if bleedTxt == "Quick!" then
+        if needInc and inc >= needInc and has("SurgClamp") then
+            return "TOOL", "SurgClamp", "Pendarahan deras -> Clamp"
+        elseif has("SurgStitches") and inc > 0 then
+            return "TOOL", "SurgStitches", "Pendarahan deras -> Stitches"
+        elseif has("SurgClamp") and inc > 0 then
+            return "TOOL", "SurgClamp", "Pendarahan deras -> Clamp"
+        end
+    end
+
+    -- 5. Pulse lemah sambil berdarah
+    if pulseTxt == "Weak" and (bleedTxt == "Bleeding" or bleedTxt == "Quick!") and has("SurgTransfusion") then
+        return "TOOL", "SurgTransfusion", "Pulse Weak -> Transfusion"
+    end
+
+    -- 6. Cek Ultrasound sekali di awal jika tulang belum terdeteksi
+    if needUltrasound and has("SurgUltrasound") then
+        return "TOOL", "SurgUltrasound", "Cek tulang -> Ultrasound"
+    end
+
+    -- 7. Demam tinggi / naik -> Lab Kit lalu Antibiotics
+    if (feverTxt == "Climbing fast" or feverTxt == "Climbing" or tempNum > 102) then
+        if not labKitDone and has("SurgLabKit") then
+            return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit dulu"
+        elseif has("SurgAntibiotics") then
+            return "TOOL", "SurgAntibiotics", "Menurunkan demam -> Antibiotics"
+        end
+    end
+
+    -- 8. Tempat operasi kotor sebelum memotong
+    if (dirtTxt == "Unsanitary" or dirtTxt == "Unclean") and has("SurgAntiseptic") then
+        return "TOOL", "SurgAntiseptic", "Area kotor -> Antiseptic"
+    end
+
+    -- 9. Tentukan apakah masih butuh tindakan bedah (butuh pasien tertidur)
+    local needIncisionForPins = (shattered > 0 and inc == 0)
+    local needMoreInc = (needInc ~= nil and inc < needInc)
+    local needSuture = (inc > 0 and (needInc == nil or inc > needInc) and not canFix and broken == 0 and shattered == 0)
+
+    if (needIncisionForPins or needMoreInc or canFix) and (isAwake or isComingTo) and not isNearComa then
+        if has("SurgAnesthetic") then
+            return "TOOL", "SurgAnesthetic", "Pasien " .. statusTxt .. " -> Anesthetic"
+        end
+        return nil, nil, "Pasien bangun & Surgical Anesthetic habis!"
+    end
+
+    -- 10. Tulang hancur (Shattered) -> butuh sayatan lalu Pins
+    if shattered > 0 then
+        if inc == 0 then
+            if isAsleep and has("SurgScalpel") then
+                return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel"
+            elseif not isAsleep and not isNearComa and has("SurgAnesthetic") then
+                return "TOOL", "SurgAnesthetic", "Bius sebelum Scalpel -> Anesthetic"
+            end
+        elseif has("SurgPins") then
+            return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins"
+        end
+    end
+
+    -- 11. Tulang patah (Broken) -> Splint
+    if broken > 0 and has("SurgSplint") then
+        return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint"
+    end
+
+    -- 12. Masih kurang sayatan (inc < needInc) -> Scalpel
+    if needMoreInc then
+        if isAsleep and has("SurgScalpel") then
+            return "TOOL", "SurgScalpel", string.format("Sayatan (%d/%d) -> Scalpel", inc, needInc)
+        elseif not isAsleep and not isNearComa and has("SurgAnesthetic") then
+            return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic"
+        end
+    end
+
+    -- 13. Siap FIX IT!
+    if canFix then
+        if (isAwake or (isComingTo and sleepLeft == 0)) and not isNearComa and has("SurgAnesthetic") then
+            return "TOOL", "SurgAnesthetic", "Bius sebelum FIX IT -> Anesthetic"
+        end
+        return "FIX", nil, "Kondisi siap -> klik FIX IT!"
+    end
+
+    -- 14. Pendarahan sedang / perlu tutup sayatan pasca-fix
+    if (bleedTxt == "Bleeding" or bleedTxt == "Slow") then
+        if needInc and inc >= needInc and has("SurgClamp") then
+            return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
+        elseif inc > 0 and has("SurgStitches") then
+            return "TOOL", "SurgStitches", "Tutup pendarahan -> Stitches"
+        elseif inc > 0 and has("SurgClamp") then
+            return "TOOL", "SurgClamp", "Perlambat darah -> Clamp"
+        end
+    end
+
+    if needSuture and has("SurgStitches") then
+        return "TOOL", "SurgStitches", "Tutup sisa sayatan (" .. inc .. ") -> Stitches"
+    end
+
+    -- 15. Kebersihan ringan / demam ringan / visibility ringan / pulse lemah
+    if dirtTxt == "Not sanitized" and has("SurgAntiseptic") then
+        return "TOOL", "SurgAntiseptic", "Sterilisasi -> Antiseptic"
+    end
+    if (feverTxt == "Slowly rising" or tempNum > 100.4) then
+        if not labKitDone and has("SurgLabKit") then
+            return "TOOL", "SurgLabKit", "Tes lab demam -> Lab Kit"
+        elseif has("SurgAntibiotics") then
+            return "TOOL", "SurgAntibiotics", "Turunkan suhu -> Antibiotics"
+        end
+    end
+    if visTxt == "Hard to see" and has("SurgSponge") then
+        return "TOOL", "SurgSponge", "Bersihkan darah -> Sponge"
+    end
+    if pulseTxt == "Weak" and has("SurgTransfusion") then
+        return "TOOL", "SurgTransfusion", "Kuatkan nadi -> Transfusion"
+    end
+
+    return nil, nil, "Menunggu / tidak ada aksi yang cocok"
+end
+
+local lastWrenchAttempt = 0
+local surgeryFinishedAt = 0
+
+task.spawn(function()
+    while alive do
+        if Surg.autoSolve or Surg.autoWrench then
+            task.wait(0.08)
+            local now = os.clock()
+            local st = readSurgeryUI()
+
+            if st then
+                surgInfo(string.format("%s | Skill %s", st.diag ~= "" and st.diag or "Pasien", st.skill))
+
+                if st.resultState then
+                    if not countedResultForOpen then
+                        countedResultForOpen = true
+                        surgeryFinishedAt = now
+                        if st.resultState == "success" then
+                            surgStats.success += 1
+                            surgStatus("Operasi SUKSES!")
+                        else
+                            surgStats.fail += 1
+                            surgStatus("Operasi GAGAL")
+                        end
+                        updateSurgStats()
+                    end
+                    if Surg.autoClose and st.closeBtn and (now - surgeryFinishedAt) >= 0.55 then
+                        clickGuiButton(st.closeBtn)
+                        task.wait(0.35)
+                    end
+                elseif Surg.autoSolve then
+                    if st.log == "Preparing the operating table..." or (st.badges.STATUS or "...") == "..." then
+                        surgStatus("Menunggu meja operasi siap...")
+                    elseif (now - lastSurgStepClock) >= Surg.delay then
+                        local kind, tid, reason = chooseSurgeryTool(st)
+                        if kind == "FIX" and st.fixBtn then
+                            lastSurgStepClock = now
+                            surgStats.actions += 1
+                            updateSurgStats()
+                            surgStatus(reason)
+                            clickGuiButton(st.fixBtn)
+                        elseif kind == "TOOL" and tid and st.toolBtns[tid] then
+                            lastSurgStepClock = now
+                            if tid == "SurgLabKit" then labKitDone = true end
+                            surgStats.actions += 1
+                            updateSurgStats()
+                            surgStatus(reason)
+                            clickGuiButton(st.toolBtns[tid])
+                        elseif reason then
+                            surgStatus(reason)
+                        end
+                    end
+                end
+            else
+                -- SurgeryUI sedang tertutup
+                if Surg.autoWrench and not (BP.autoBreak or BP.autoPlace) and (now - lastWrenchAttempt) >= 1.2 then
+                    if BlockConfig and WorldGrid then
+                        local char = LocalPlayer.Character
+                        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                        if hrp then
+                            local dir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+                            local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+                            local tx, ty = cx + dir, cy
+                            local blk = WorldGrid.get(tx, ty, false)
+                            if blk == "SurgE" then
+                                lastWrenchAttempt = now
+                                surgStatus("Membuka Surg-E dengan Wrench...")
+                                if ensureWrenchTool() then
+                                    local ok, pos = aimAt(tx, ty)
+                                    if ok then
+                                        sendMouseRaw(true, pos.X, pos.Y)
+                                        task.wait(0.05)
+                                        sendMouseRaw(false, pos.X, pos.Y)
+                                    end
+                                end
+                            else
+                                surgStatus("Arahkan karakter ke Surg-E di depan (d=1)")
+                            end
+                        end
+                    end
+                else
+                    surgStatus("Menunggu SurgeryUI terbuka...")
+                end
+            end
+        else
+            task.wait(0.15)
+        end
+    end
+end)
+
+------------------------------------------------------------
+-- 7. Cleanup total
 ------------------------------------------------------------
 local function cleanup()
     alive = false
@@ -1256,7 +1669,7 @@ end
 env.AutoHubCleanup = cleanup
 
 ------------------------------------------------------------
--- 7. Modern UI Builder
+-- 8. Modern UI Builder (3 Tabs)
 ------------------------------------------------------------
 local THEME = {
     bg = Color3.fromRGB(18, 20, 27),
@@ -1309,6 +1722,13 @@ local function setWidth(n)
     if widthLabel then widthLabel.Text = BP.width .. " tile" end
 end
 
+local function setSurgDelay(val)
+    Surg.delay = math.clamp(math.floor(val * 20 + 0.5) / 20, 0.20, 1.00)
+    if surgDelayLabel then
+        surgDelayLabel.Text = string.format("%.2fs", Surg.delay)
+    end
+end
+
 local function refreshBreakModeBtn()
     if not breakModeBtn then return end
     if BP.mode == "TURBO" then
@@ -1337,10 +1757,10 @@ local function buildUI()
         ui.Parent = LocalPlayer:WaitForChild("PlayerGui")
     end
 
-    local FULL_W, FULL_H = 330, 474
+    local FULL_W, FULL_H = 348, 476
     local main = Instance.new("Frame")
     main.Size = UDim2.fromOffset(FULL_W, FULL_H)
-    main.Position = UDim2.new(1, -350, 0.5, -FULL_H / 2)
+    main.Position = UDim2.new(1, -364, 0.5, -FULL_H / 2)
     main.BackgroundColor3 = THEME.bg
     main.BorderSizePixel = 0
     main.ClipsDescendants = true
@@ -1444,38 +1864,45 @@ local function buildUI()
     pageFish.Visible = false
     pageFish.Parent = pages
 
+    local pageSurg = Instance.new("Frame")
+    pageSurg.BackgroundTransparency = 1
+    pageSurg.Size = UDim2.fromScale(1, 1)
+    pageSurg.Visible = false
+    pageSurg.Parent = pages
+
     local tabBtns = {}
-    local function makeTabBtn(id, label, xScale)
+    local function makeTabBtn(id, label, xScale, wScale)
         local b = Instance.new("TextButton")
         b.Position = UDim2.new(xScale, 3, 0, 3)
-        b.Size = UDim2.new(0.5, -6, 1, -6)
+        b.Size = UDim2.new(wScale, -6, 1, -6)
         b.Font = Enum.Font.GothamBold
         b.Text = label
-        b.TextSize = 12
+        b.TextSize = 11
         b.AutoButtonColor = false
         b.Parent = tabBar
         addCorner(b, 7)
 
         local badge = Instance.new("Frame")
-        badge.Size = UDim2.fromOffset(7, 7)
-        badge.Position = UDim2.new(1, -12, 0.5, -3)
+        badge.Size = UDim2.fromOffset(6, 6)
+        badge.Position = UDim2.new(1, -10, 0.5, -3)
         badge.BackgroundColor3 = THEME.green
         badge.Visible = false
         badge.Parent = b
-        addCorner(badge, 4)
+        addCorner(badge, 3)
 
         tabBtns[id] = b
         return b, badge
     end
 
-    local btnTabBP
-    btnTabBP, bpTabBadge = makeTabBtn("BP", "Break & Place", 0)
-    local btnTabFish
-    btnTabFish, fishTabBadge = makeTabBtn("FISH", "Auto Fish", 0.5)
+    local btnTabBP, btnTabFish, btnTabSurg
+    btnTabBP, bpTabBadge = makeTabBtn("BP", "Break & Place", 0, 0.333)
+    btnTabFish, fishTabBadge = makeTabBtn("FISH", "Auto Fish", 0.333, 0.333)
+    btnTabSurg, surgTabBadge = makeTabBtn("SURG", "Auto Surgery", 0.666, 0.334)
 
     local function switchTab(id)
         pageBP.Visible = (id == "BP")
         pageFish.Visible = (id == "FISH")
+        pageSurg.Visible = (id == "SURG")
         for k, b in pairs(tabBtns) do
             local sel = (k == id)
             TweenService:Create(b, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {
@@ -1488,6 +1915,7 @@ local function buildUI()
 
     btnTabBP.MouseButton1Click:Connect(function() switchTab("BP") end)
     btnTabFish.MouseButton1Click:Connect(function() switchTab("FISH") end)
+    btnTabSurg.MouseButton1Click:Connect(function() switchTab("SURG") end)
     switchTab("BP")
 
     local function makeSwitchCard(parentFrame, y, text, tbl, key, listToTrack, onChange)
@@ -1664,18 +2092,10 @@ local function buildUI()
             manualDir = lockedDir
             bpReleaseAll()
         else
-            if manualDir == nil then
-                manualDir = 1
-            elseif manualDir == 1 then
-                manualDir = -1
-            else
-                manualDir = nil
-            end
-            if manualDir then
-                lockedDir = manualDir
-            else
-                lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-            end
+            if manualDir == nil then manualDir = 1
+            elseif manualDir == 1 then manualDir = -1
+            else manualDir = nil end
+            lockedDir = manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
         end
         refreshDirBtn()
         refreshBPInfo()
@@ -1862,12 +2282,82 @@ local function buildUI()
     fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Silent Instant Land menyembunyikan bar minigame & notif palsu."
     fishHint.Parent = pageFish
 
+    --------------------------------------------------------
+    -- TAB 3: AUTO SURGERY
+    --------------------------------------------------------
+    makeSwitchCard(pageSurg, 2, "Auto Surgery (Auto Solve)", Surg, "autoSolve")
+    makeSwitchCard(pageSurg, 46, "Auto Close Hasil", Surg, "autoClose")
+    makeSwitchCard(pageSurg, 90, "Auto Wrench Surg-E", Surg, "autoWrench")
+
+    surgDelayLabel = makeStepperCard(pageSurg, 134, "Jeda Antar Tool", function(d)
+        setSurgDelay(Surg.delay + d * 0.05)
+    end)
+    setSurgDelay(Surg.delay)
+
+    local surgBox = Instance.new("Frame")
+    surgBox.Position = UDim2.fromOffset(12, 176)
+    surgBox.Size = UDim2.new(1, -24, 0, 114)
+    surgBox.BackgroundColor3 = THEME.inset
+    surgBox.Parent = pageSurg
+    addCorner(surgBox, 9)
+    addStroke(surgBox, THEME.border, 1, 0.35)
+
+    surgStatusLabel = Instance.new("TextLabel")
+    surgStatusLabel.BackgroundTransparency = 1
+    surgStatusLabel.Position = UDim2.fromOffset(10, 10)
+    surgStatusLabel.Size = UDim2.new(1, -20, 0, 44)
+    surgStatusLabel.Font = Enum.Font.Gotham
+    surgStatusLabel.TextSize = 12
+    surgStatusLabel.TextColor3 = THEME.text
+    surgStatusLabel.TextWrapped = true
+    surgStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    surgStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    surgStatusLabel.Parent = surgBox
+
+    surgInfoLabel = Instance.new("TextLabel")
+    surgInfoLabel.BackgroundTransparency = 1
+    surgInfoLabel.Position = UDim2.fromOffset(10, 58)
+    surgInfoLabel.Size = UDim2.new(1, -20, 0, 16)
+    surgInfoLabel.Font = Enum.Font.Gotham
+    surgInfoLabel.TextSize = 11
+    surgInfoLabel.TextColor3 = THEME.accent
+    surgInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+    surgInfoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    surgInfoLabel.Parent = surgBox
+
+    surgStatsLabel = Instance.new("TextLabel")
+    surgStatsLabel.BackgroundTransparency = 1
+    surgStatsLabel.Position = UDim2.fromOffset(10, 82)
+    surgStatsLabel.Size = UDim2.new(1, -20, 0, 18)
+    surgStatsLabel.Font = Enum.Font.GothamBold
+    surgStatsLabel.TextSize = 12
+    surgStatsLabel.TextColor3 = THEME.greenSoft
+    surgStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    surgStatsLabel.Parent = surgBox
+
+    local surgHint = Instance.new("TextLabel")
+    surgHint.BackgroundTransparency = 1
+    surgHint.Position = UDim2.fromOffset(14, 298)
+    surgHint.Size = UDim2.new(1, -28, 0, 58)
+    surgHint.Font = Enum.Font.Gotham
+    surgHint.TextSize = 11
+    surgHint.TextColor3 = THEME.muted
+    surgHint.TextWrapped = true
+    surgHint.TextXAlignment = Enum.TextXAlignment.Left
+    surgHint.TextYAlignment = Enum.TextYAlignment.Top
+    surgHint.Text = "Nyalakan Auto Surgery lalu Wrench pasien / Surg-E. Jika mau AFK skill di Surg-E, berdiri di kirinya menghadap Surg-E (d=1) lalu aktifkan Auto Wrench Surg-E."
+    surgHint.Parent = pageSurg
+
     updateBPStats()
     refreshBPInfo()
     bpStatus((BlockConfig and WorldGrid) and "Siap (Mode Turbo). Posisi & arah dikunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
 
     updateFishStats()
     fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
+
+    updateSurgStats()
+    surgInfo("Pasien: -")
+    surgStatus("Siap. Nyalakan Auto Surgery lalu buka SurgeryUI.")
     refreshTabBadges()
 
     local dragging, dragStart, startPos = false, nil, nil
@@ -1900,4 +2390,4 @@ local function buildUI()
 end
 
 buildUI()
-print("[GrowtopiaAutoHub v2.9] siap dipakai. Perfect=" .. tostring(PERFECT))
+print("[GrowtopiaAutoHub v3.0] siap dipakai (BFG + Fish + Surgery).")
