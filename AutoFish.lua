@@ -1,43 +1,26 @@
 --[[
-    AUTO FISH v2  (dibuat dari kode minigame mancing yang kamu kirim)
-
-    YANG BERUBAH DI v2 (hanya bagian LEMPAR):
-      - Lempar Perfect sekarang MEMBACA bar power asli milik game, lalu melepas
-        klik di dekat puncaknya. Di v1 script cuma menebak pakai stopwatch, jadi
-        gampang meleset kalau FPS turun.
-      - Lempar ulang menahan klik sampai game siap, supaya klik tidak terlepas
-        terlalu cepat (itu membuat lemparan lemah).
-      - Baris Status menampilkan power saat dilepas, jadi kelihatan kalau meleset.
-
-    CARA PAKAI:
-      1. Masuk ke game, equip pancing.
-      2. Copy SEMUA isi file ini -> paste di Solara -> klik Execute.
-      3. Muncul jendela kecil "Auto Fish". Nyalakan toggle yang mau dites.
-      4. Lemparan pertama: klik air lalu TAHAN klik-nya. Script yang melepas
-         di puncak meter. Sisanya otomatis.
-
-    CARA KERJA (singkat, dari kode game):
-      - LEMPAR : saat kamu klik air, server memberi atribut "CastRequest".
-                 Meter power naik-turun (0 -> 1 -> 0). Script membaca nilainya
-                 dan melepas klik saat mendekati puncak (Perfect = power >= batas).
-      - TARIK  : saat ikan menggigit (FishState = "fight"), script menahan/melepas
-                 klik supaya bar putih mengikuti penanda ikan sampai 100%.
-      - ULANG  : setelah ikan selesai, script mengklik lagi di posisi klik pertamamu.
+    GROWTOPIA AUTO HUB (Auto Break & Place v2.2 + Auto Fish v2)
+    - Tab 1: Break & Place (otomatis cek HotbarTool, Front/Back layer, Auto F -> Klik -> Direct Hit)
+    - Tab 2: Auto Fish (Perfect Cast via CastMeter, Physics Auto Reel, Auto Recast)
+    - Tekan RightControl untuk sembunyikan / tampilkan UI kapan saja.
 ]]
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 
 ------------------------------------------------------------
--- 0. Bersihkan script lama (supaya tidak dobel kalau Execute 2x)
+-- 0. Bersihkan script lama (jika Execute ulang)
 ------------------------------------------------------------
 local env = (getgenv and getgenv()) or _G
-if env.AutoFishCleanup then
-    pcall(env.AutoFishCleanup)
+for _, key in ipairs({ "AutoHubCleanup", "AutoBPCleanup", "AutoFishCleanup" }) do
+    if env[key] then
+        pcall(env[key])
+    end
 end
 
 local alive = true
@@ -48,60 +31,83 @@ local function track(conn)
 end
 
 ------------------------------------------------------------
--- 1. Pengaturan & angka-angka dari kode game
+-- 1. Modul game & state bersama
 ------------------------------------------------------------
-local S = { autoCast = false, autoReel = false, autoRecast = false }
-local stats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
+local BlockConfig, WorldGrid, BlockAction
+pcall(function()
+    BlockConfig = require(ReplicatedStorage:WaitForChild("BlockConfig", 5))
+end)
+pcall(function()
+    WorldGrid = require(ReplicatedStorage:WaitForChild("WorldGrid", 5))
+end)
+pcall(function()
+    BlockAction = ReplicatedStorage:WaitForChild("BlockAction", 5)
+end)
 
-local ACCEL = 3.4         -- percepatan bar putih minigame tarik (di game: 3.4)
-local LATENCY = 0.05      -- perkiraan delay input (detik)
-
--- batas "Perfect" dibaca dari BlockConfig game; kalau gagal pakai 0.85
 local PERFECT = 0.85
 pcall(function()
-    local cfg = require(ReplicatedStorage:WaitForChild("BlockConfig", 3))
-    if cfg and cfg.Fishing and cfg.Fishing.PerfectCast then
-        PERFECT = cfg.Fishing.PerfectCast
+    if BlockConfig and BlockConfig.Fishing and BlockConfig.Fishing.PerfectCast then
+        PERFECT = BlockConfig.Fishing.PerfectCast
     end
 end)
 
-------------------------------------------------------------
--- 2. UI: variabel dibuat dulu supaya bisa dipakai fungsi di bawah
-------------------------------------------------------------
-local ui, statusLabel, statsLabel
-local toggleRefreshers = {}
+local ACCEL = 3.4
+local LATENCY = 0.05
 
-local function status(text)
-    if statusLabel then
-        statusLabel.Text = "Status: " .. text
-    end
-end
+local BP = {
+    autoBreak = false,
+    autoPlace = false,
+    slot = 2,
+    width = 2,
+    breakMode = "AUTO", -- "AUTO" | "F" | "CLICK" | "DIRECT"
+}
+local bpStats = { broken = 0, placed = 0 }
 
-local function updateStats()
-    if statsLabel then
-        statsLabel.Text = string.format("Perfect %d/%d | Dapat %d | Lepas %d",
-            stats.perfect, stats.casts, stats.caught, stats.lost)
-    end
-end
-
-local function refreshToggles()
-    for _, f in ipairs(toggleRefreshers) do
-        f()
-    end
-end
+local Fish = {
+    autoCast = false,
+    autoReel = false,
+    autoRecast = false,
+}
+local fishStats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
 
 ------------------------------------------------------------
--- 3. Simulasi klik mouse (VirtualInputManager, cadangan: mouse1press)
+-- 2. Input virtual bersama (keyboard & mouse)
 ------------------------------------------------------------
 local VIM
 pcall(function()
     VIM = game:GetService("VirtualInputManager")
 end)
 
-local inputMode = nil
-local vDown = false       -- true = script sedang menahan klik virtual
-local heldPos = nil       -- posisi layar tempat klik virtual ditekan
-local lastInject = 0
+local lastScriptMouseClock = 0 -- cegah AutoFish merekam klik dari AutoBreakPlace
+
+local function sendKey(down, kc)
+    if not VIM or not kc then return false end
+    local ok = pcall(function()
+        VIM:SendKeyEvent(down, kc, false, game)
+    end)
+    return ok
+end
+
+local function tapKey(kc)
+    if not sendKey(true, kc) then return false end
+    task.wait(0.06)
+    sendKey(false, kc)
+    return true
+end
+
+local function moveMouse(x, y)
+    if VIM then
+        local ok = pcall(function()
+            VIM:SendMouseMoveEvent(x, y, game)
+        end)
+        if ok then return true end
+    end
+    if mousemoveabs then
+        local ok = pcall(mousemoveabs, x, y)
+        if ok then return true end
+    end
+    return false
+end
 
 local function screenCenter()
     local cam = Workspace.CurrentCamera
@@ -109,78 +115,542 @@ local function screenCenter()
     return Vector2.new(vs.X / 2, vs.Y / 2)
 end
 
-local function sendMouse(down, pos)
-    lastInject = os.clock()
-    pos = pos or screenCenter()
-
-    if inputMode ~= "EXEC" and VIM then
+local inputMode = nil
+local function sendMouseRaw(down, x, y, preferExec)
+    lastScriptMouseClock = os.clock()
+    if (not preferExec) and inputMode ~= "EXEC" and VIM then
         local ok = pcall(function()
-            VIM:SendMouseButtonEvent(pos.X, pos.Y, 0, down, game, 1)
+            VIM:SendMouseButtonEvent(x, y, 0, down, game, 1)
         end)
         if ok then
-            inputMode = "VIM"
+            if preferExec ~= nil then inputMode = "VIM" end
             return true
         end
     end
-
-    local fn
-    if down then
-        fn = mouse1press
-    else
-        fn = mouse1release
-    end
+    local fn = down and mouse1press or mouse1release
     if fn then
         local ok = pcall(fn)
         if ok then
-            inputMode = "EXEC"
+            if preferExec ~= nil then inputMode = "EXEC" end
             return true
         end
     end
     return false
 end
 
-local function mouseDown(pos)
-    heldPos = pos or screenCenter()
-    if sendMouse(true, heldPos) then
-        vDown = true
+local function slotKeyCode(n)
+    local want = Enum.KeyCode.One.Value + (n - 1)
+    for _, kc in ipairs(Enum.KeyCode:GetEnumItems()) do
+        if kc.Value == want then
+            return kc
+        end
+    end
+    return nil
+end
+
+------------------------------------------------------------
+-- 3. Referensi UI & helper pembaruan teks
+------------------------------------------------------------
+local ui
+local bpStatusLabel, bpInfoLabel, bpStatsLabel, slotLabel, widthLabel, breakModeBtn
+local fishStatusLabel, fishStatsLabel
+local fishToggleRefreshers = {}
+local bpTabBadge, fishTabBadge
+
+local bpFrontText = "-"
+local keyMode = "VIM"
+local activeLayerIsBack = false
+local lastItemId = nil
+
+local function bpStatus(text)
+    if bpStatusLabel then
+        bpStatusLabel.Text = "Status: " .. text
+    end
+end
+
+local function refreshBPInfo()
+    if bpInfoLabel then
+        local layerTxt = activeLayerIsBack and "Back" or "Front"
+        bpInfoLabel.Text = string.format("Depan (%s): %s | %s", layerTxt, bpFrontText, keyMode)
+    end
+end
+
+local function updateBPStats()
+    if bpStatsLabel then
+        bpStatsLabel.Text = string.format("Pecah: %d   |   Taruh: %d", bpStats.broken, bpStats.placed)
+    end
+end
+
+local function fishStatus(text)
+    if fishStatusLabel then
+        fishStatusLabel.Text = "Status: " .. text
+    end
+end
+
+local function updateFishStats()
+    if fishStatsLabel then
+        fishStatsLabel.Text = string.format("Perfect: %d/%d  |  Dapat: %d  |  Lepas: %d",
+            fishStats.perfect, fishStats.casts, fishStats.caught, fishStats.lost)
+    end
+end
+
+local function refreshFishToggles()
+    for _, fn in ipairs(fishToggleRefreshers) do
+        fn()
+    end
+end
+
+local function refreshTabBadges()
+    if bpTabBadge then
+        bpTabBadge.Visible = (BP.autoBreak or BP.autoPlace)
+    end
+    if fishTabBadge then
+        fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast)
+    end
+end
+
+------------------------------------------------------------
+-- 4. ENGINE A: AUTO BREAK & PLACE (v2.2)
+------------------------------------------------------------
+local punching = false
+
+local function ensurePunchTool()
+    local tool = LocalPlayer:GetAttribute("HotbarTool")
+    if tool == "Punch" then return true end
+    tapKey(slotKeyCode(1))
+    task.wait(0.15)
+    if LocalPlayer:GetAttribute("HotbarTool") == "Wrench" then
+        tapKey(slotKeyCode(1))
+        task.wait(0.15)
+    end
+    return LocalPlayer:GetAttribute("HotbarTool") == "Punch"
+end
+
+local function ensureBlockSlot()
+    if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then
+        return true
+    end
+    tapKey(slotKeyCode(BP.slot))
+    task.wait(0.18)
+    return LocalPlayer:GetAttribute("HotbarTool") == "Item"
+end
+
+local function punchKey()
+    local name = LocalPlayer:GetAttribute("Set_punchKey")
+    if typeof(name) ~= "string" then name = "F" end
+    local ok, kc = pcall(function() return Enum.KeyCode[name] end)
+    return (ok and kc) or Enum.KeyCode.F
+end
+
+local function useAttrMode(why)
+    if keyMode == "ATTR" then return end
+    sendKey(false, punchKey())
+    keyMode = "ATTR"
+    refreshBPInfo()
+    if punching then
+        LocalPlayer:SetAttribute("KeyPunchHeld", true)
+    end
+    bpStatus(why)
+end
+
+local function punchSet(on)
+    if on == punching then return end
+    punching = on
+
+    if keyMode == "ATTR" then
+        LocalPlayer:SetAttribute("KeyPunchHeld", on)
+        return
+    end
+
+    if not sendKey(on, punchKey()) then
+        useAttrMode("Tombol virtual gagal, pakai atribut KeyPunchHeld")
+        LocalPlayer:SetAttribute("KeyPunchHeld", on)
+        return
+    end
+
+    if on then
+        task.delay(0.5, function()
+            if alive and punching and keyMode == "VIM"
+                and LocalPlayer:GetAttribute("KeyPunchHeld") ~= true then
+                useAttrMode("Tombol virtual tidak terbaca, pindah ke KeyPunchHeld")
+            end
+        end)
+    end
+end
+
+local function syncLayerFromHotbar()
+    local held = LocalPlayer:GetAttribute("HotbarItem")
+    if held and BlockConfig and BlockConfig.ById and BlockConfig.ById[held] then
+        lastItemId = held
+        activeLayerIsBack = (BlockConfig.ById[held].Layer == "Back")
+    elseif lastItemId and BlockConfig and BlockConfig.ById and BlockConfig.ById[lastItemId] then
+        activeLayerIsBack = (BlockConfig.ById[lastItemId].Layer == "Back")
+    end
+end
+
+local function frontCells()
+    if not BlockConfig then return nil end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+    local dir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+    local cx, cy = BlockConfig.WorldToCell(hrp.Position.X, hrp.Position.Y)
+    local cells = {}
+    for d = 1, BP.width do
+        local gx = cx + dir * d
+        if BlockConfig.InBounds(gx, cy) then
+            table.insert(cells, { x = gx, y = cy })
+        end
+    end
+    return cells
+end
+
+local function frontBlock(gx, gy)
+    if not WorldGrid then return nil end
+    local ok, v = pcall(WorldGrid.get, gx, gy, activeLayerIsBack)
+    if not ok then return nil end
+    return v or false
+end
+
+local function cellScreenPos(gx, gy)
+    local cam = Workspace.CurrentCamera
+    if not (cam and BlockConfig) then return nil end
+    local w = BlockConfig.CellToWorld(gx, gy)
+    local v, onScreen = cam:WorldToViewportPoint(Vector3.new(w.X, w.Y, BlockConfig.PlaneZ or w.Z))
+    if not onScreen then return nil end
+    return Vector2.new(v.X, v.Y)
+end
+
+local function cellUnderMouse()
+    local cam = Workspace.CurrentCamera
+    if not (cam and BlockConfig) then return nil end
+    local m = UserInputService:GetMouseLocation()
+    local ray = cam:ViewportPointToRay(m.X, m.Y)
+    if math.abs(ray.Direction.Z) < 1e-4 then return nil end
+    local t = ((BlockConfig.PlaneZ or 0) - ray.Origin.Z) / ray.Direction.Z
+    if t < 0 then return nil end
+    local p = ray.Origin + ray.Direction * t
+    return BlockConfig.WorldToCell(p.X, p.Y)
+end
+
+local aimOffset = Vector2.new(0, 0)
+local function aimAt(gx, gy)
+    for _ = 1, 3 do
+        local sp = cellScreenPos(gx, gy)
+        if not sp then return false, "tile depan di luar layar" end
+        local target = sp + aimOffset
+        if not moveMouse(target.X, target.Y) then
+            return false, "mouse virtual tidak bisa digerakkan"
+        end
+        task.wait(0.06)
+        local cx, cy = cellUnderMouse()
+        if cx == gx and cy == gy then
+            return true, target
+        end
+        local actual = UserInputService:GetMouseLocation()
+        local diff = target - actual
+        if diff.Magnitude > 150 then
+            return false, "kursor tidak mengikuti mouse virtual"
+        end
+        aimOffset = diff
+    end
+    return false, "kursor tidak mengarah ke tile depan"
+end
+
+local placing, placeCell, placeStart, placePhaseStart, placeX, placeY = false, nil, 0, 0, 0, 0
+local slotChosen = false
+local clickBreaking, breakCell, breakClickX, breakClickY = false, nil, 0, 0
+local lastDirectHit, autoStage, breakStallStart = 0, 1, 0
+local bpPhase, lastOccs, lastAction = nil, nil, nil
+
+local function stopPlacing()
+    if placing then
+        sendMouseRaw(false, placeX, placeY)
+        placing = false
+        placeCell = nil
+    end
+end
+
+local function stopClickBreak()
+    if clickBreaking then
+        sendMouseRaw(false, breakClickX, breakClickY)
+        clickBreaking = false
+        breakCell = nil
+    end
+end
+
+local function bpReleaseAll()
+    punchSet(false)
+    stopPlacing()
+    stopClickBreak()
+    slotChosen = false
+    autoStage = 1
+    breakStallStart = 0
+    placePhaseStart = 0
+    bpPhase = nil
+    lastOccs = nil
+    lastAction = nil
+end
+
+local function placeStep(c)
+    if not slotChosen then
+        if ensureBlockSlot() then
+            bpStatus("Slot " .. BP.slot .. " dipilih")
+        else
+            bpStatus("Gagal pilih slot " .. BP.slot .. ". Cek isi hotbar.")
+        end
+        slotChosen = true
+        return
+    end
+
+    if placing and placeCell and (placeCell.x ~= c.x or placeCell.y ~= c.y) then
+        stopPlacing()
+        return
+    end
+
+    if not placing then
+        local ok, info = aimAt(c.x, c.y)
+        if not ok then
+            bpStatus("Taruh: " .. tostring(info))
+            task.wait(0.5)
+            return
+        end
+        placeX, placeY = info.X, info.Y
+        sendMouseRaw(true, placeX, placeY)
+        placing = true
+        placeCell = c
+        placeStart = os.clock()
+        bpStatus("Menaruh blok di tile depan...")
+        return
+    end
+
+    if os.clock() - placeStart > 2.2 then
+        stopPlacing()
+        slotChosen = false
+        bpStatus("Taruh timeout (cek stok blok / jarak karakter)")
+        task.wait(0.4)
+    end
+end
+
+local function clickBreakStep(c)
+    if clickBreaking and breakCell and (breakCell.x ~= c.x or breakCell.y ~= c.y) then
+        stopClickBreak()
+        return
+    end
+    if not clickBreaking then
+        local ok, info = aimAt(c.x, c.y)
+        if not ok then
+            bpStatus("Pecah (Klik): " .. tostring(info))
+            task.wait(0.4)
+            return
+        end
+        breakClickX, breakClickY = info.X, info.Y
+        sendMouseRaw(true, breakClickX, breakClickY)
+        clickBreaking = true
+        breakCell = c
+        bpStatus("Memecah (Klik Slot 1): " .. bpFrontText)
+    end
+end
+
+local function bpStep()
+    syncLayerFromHotbar()
+    local cells = frontCells()
+    if not cells then
+        bpStatus("Karakter atau modul game belum siap")
+        bpReleaseAll()
+        return
+    end
+    if #cells == 0 then
+        bpStatus("Tile depan di luar batas dunia")
+        bpReleaseAll()
+        return
+    end
+
+    local occs, texts, anyOcc, allOcc = {}, {}, false, true
+    for i, c in ipairs(cells) do
+        local blk = frontBlock(c.x, c.y)
+        if blk == nil then
+            bpStatus("Tile depan tidak terbaca (WorldGrid)")
+            bpReleaseAll()
+            return
+        end
+        if blk ~= false then
+            occs[i] = true
+            anyOcc = true
+            texts[i] = tostring(blk)
+        else
+            occs[i] = false
+            allOcc = false
+            texts[i] = "kosong"
+        end
+    end
+    bpFrontText = table.concat(texts, ", ")
+    refreshBPInfo()
+
+    local brokeSomething = false
+    if lastOccs then
+        for i = 1, #occs do
+            local before = lastOccs[i]
+            if before ~= nil and before ~= occs[i] then
+                if before == true and lastAction == "break" then
+                    bpStats.broken += 1
+                    brokeSomething = true
+                    updateBPStats()
+                elseif before == false and lastAction == "place" then
+                    bpStats.placed += 1
+                    updateBPStats()
+                end
+            end
+        end
+    end
+    if brokeSomething then breakStallStart = os.clock() end
+
+    if BP.autoBreak and not BP.autoPlace then
+        bpPhase = "break"
+    elseif BP.autoPlace and not BP.autoBreak then
+        bpPhase = "place"
+    else
+        if bpPhase == nil then
+            bpPhase = anyOcc and "break" or "place"
+        elseif bpPhase == "break" and not anyOcc then
+            bpPhase = "place"
+            placePhaseStart = os.clock()
+        elseif bpPhase == "place" and allOcc then
+            bpPhase = "break"
+            breakStallStart = os.clock()
+        elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > 2.6 then
+            bpPhase = "break"
+            breakStallStart = os.clock()
+        end
+    end
+
+    if bpPhase == "break" then
+        stopPlacing()
+        slotChosen = false
+        placePhaseStart = 0
+
+        if anyOcc then
+            if breakStallStart == 0 then breakStallStart = os.clock() end
+            local target = nil
+            for i, c in ipairs(cells) do
+                if occs[i] then target = c break end
+            end
+
+            local mode = BP.breakMode
+            if mode == "AUTO" then
+                local stalled = os.clock() - breakStallStart
+                if autoStage == 1 and stalled > 2.5 then
+                    autoStage = 2
+                    breakStallStart = os.clock()
+                    bpStatus("KeyPunch macet, coba Klik Kiri Slot 1...")
+                elseif autoStage == 2 and stalled > 2.5 then
+                    autoStage = 3
+                    breakStallStart = os.clock()
+                    bpStatus("Klik Kiri macet, pindah ke Direct Hit...")
+                end
+                mode = (autoStage == 1 and "F") or (autoStage == 2 and "CLICK") or "DIRECT"
+            end
+
+            lastAction = "break"
+            if mode == "DIRECT" then
+                punchSet(false)
+                stopClickBreak()
+                if target and BlockAction and (os.clock() - lastDirectHit) >= 0.22 then
+                    lastDirectHit = os.clock()
+                    BlockAction:FireServer("Hit", target.x, target.y)
+                    bpStatus("Memecah (Direct Hit): " .. bpFrontText)
+                end
+            elseif mode == "CLICK" then
+                punchSet(false)
+                ensurePunchTool()
+                if target then clickBreakStep(target) end
+            else
+                stopClickBreak()
+                punchSet(true)
+                bpStatus("Memecah (KeyPunch): " .. bpFrontText)
+            end
+        else
+            punchSet(false)
+            stopClickBreak()
+            breakStallStart = 0
+            lastAction = nil
+            bpStatus("Semua tile depan kosong, menunggu...")
+        end
+    else
+        punchSet(false)
+        stopClickBreak()
+        breakStallStart = 0
+        if placePhaseStart == 0 then placePhaseStart = os.clock() end
+
+        local target = nil
+        for i = #cells, 1, -1 do
+            if not occs[i] then target = cells[i] break end
+        end
+        if target then
+            lastAction = "place"
+            placeStep(target)
+        else
+            stopPlacing()
+            lastAction = nil
+            bpStatus("Semua tile depan sudah terisi")
+        end
+    end
+
+    lastOccs = occs
+end
+
+task.spawn(function()
+    while alive do
+        task.wait(0.05)
+        if BP.autoBreak or BP.autoPlace then
+            local ok, err = pcall(bpStep)
+            if not ok then
+                bpReleaseAll()
+                bpStatus("Error: " .. tostring(err))
+                task.wait(1)
+            end
+        elseif punching or placing or clickBreaking or lastOccs ~= nil then
+            bpReleaseAll()
+            bpStatus("Dimatikan")
+        end
+    end
+end)
+
+------------------------------------------------------------
+-- 5. ENGINE B: AUTO FISH (v2)
+------------------------------------------------------------
+local fishDown = false
+local fishHeldPos = nil
+
+local function fishMouseDown(pos)
+    fishHeldPos = pos or screenCenter()
+    if sendMouseRaw(true, fishHeldPos.X, fishHeldPos.Y, false) then
+        fishDown = true
         return true
     end
     return false
 end
 
-local function mouseUp()
-    sendMouse(false, heldPos)
-    vDown = false
+local function fishMouseUp()
+    local p = fishHeldPos or screenCenter()
+    sendMouseRaw(false, p.X, p.Y, false)
+    fishDown = false
 end
 
-------------------------------------------------------------
--- 4. Merekam posisi klik kamu (dipakai untuk lempar ulang)
-------------------------------------------------------------
-local lastClickPos = nil
-local lastClickTime = 0
-local recastPos = nil
-
+local lastClickPos, lastClickTime, recastPos = nil, 0, nil
 track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then return end
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
-    if os.clock() - lastInject < 0.35 then return end -- abaikan klik buatan script
+    if os.clock() - lastScriptMouseClock < 0.35 then return end
     lastClickPos = UserInputService:GetMouseLocation()
     lastClickTime = os.clock()
 end))
 
-------------------------------------------------------------
--- 5. AUTO LEMPAR (Perfect cast) - membaca bar power asli game
-------------------------------------------------------------
-local castJob = nil            -- tugas lempar yang sedang berjalan (nil = tidak ada)
-local castFill = nil           -- bar putih meter lempar milik game
-local avgDt = 1 / 60           -- rata-rata waktu per frame (untuk kompensasi lag)
-local lastPerfectTime = 0
-local failCount = 0
+local castJob, castFill = nil, nil
+local avgDt = 1 / 60
+local lastPerfectTime, failCount = 0, 0
 local awaitingCastSince = nil
 
--- Mencari bar putih di meter lempar game ("CastMeter" di PlayerGui).
--- Ciri-cirinya: Frame dengan AnchorPoint (0, 1). Tinggi bar (Size.Y.Scale)
--- = power saat ini, 0 sampai 1.
 local function findCastFill()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     local bb = pg and pg:FindFirstChild("CastMeter")
@@ -195,20 +665,17 @@ end
 
 local function endCastJob(msg)
     castJob = nil
-    if msg then
-        status(msg)
-    end
+    if msg then fishStatus(msg) end
 end
 
 local function startCastJob()
     if castJob then return end
     local now = os.clock()
-    -- Kalau klik sedang ditahan (olehmu atau script), meter di game sudah jalan.
-    local holding = vDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+    local holding = fishDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
     castJob = {
         start = now,
         pressed = holding,
-        pressAt = now + 0.15 + math.random() * 0.2, -- jeda reaksi sebelum menekan
+        pressAt = now + 0.15 + math.random() * 0.2,
         pressTime = holding and now or nil,
         prev = 0,
         lastP = 0,
@@ -217,27 +684,20 @@ local function startCastJob()
         chargeStart = nil,
         tries = 0,
     }
-    if holding then
-        status("Lempar: meter jalan, menunggu puncak...")
-    else
-        status("Lempar: bersiap menekan klik...")
-    end
+    fishStatus(holding and "Lempar: meter jalan, menunggu puncak..." or "Lempar: bersiap menekan klik...")
 end
 
--- Dipakai untuk lempar ulang: tekan klik di air, TAHAN sampai game memberi
--- CastRequest (lalu script melepasnya di puncak meter). Kalau 0.45 detik tidak
--- ada respons, klik dilepas dan tugas lempar akan menekan lagi sendiri.
 local function doRecast(pos)
-    if not mouseDown(pos) then
-        status("GAGAL: executor tidak bisa simulasi klik")
+    if not fishMouseDown(pos) then
+        fishStatus("GAGAL: executor tidak bisa simulasi klik")
         return false
     end
     local t = os.clock()
     while alive and not castJob and os.clock() - t < 0.45 do
         task.wait()
     end
-    if not castJob and vDown then
-        mouseUp()
+    if not castJob and fishDown then
+        fishMouseUp()
     end
     return true
 end
@@ -250,32 +710,30 @@ track(RunService.RenderStepped:Connect(function(dt)
     if not job then return end
     local now = os.clock()
 
-    if not S.autoCast then
-        if vDown then mouseUp() end
+    if not Fish.autoCast then
+        if fishDown then fishMouseUp() end
         endCastJob("Auto Lempar dimatikan")
         return
     end
 
     if now - job.start > 12 then
-        if vDown then mouseUp() end
+        if fishDown then fishMouseUp() end
         endCastJob("Lempar: waktu habis")
         return
     end
 
-    -- A. Tekan klik kalau belum ada yang menahan
     if not job.pressed then
         if now < job.pressAt then return end
-        if not mouseDown() then
+        if not fishMouseDown() then
             endCastJob("GAGAL: executor tidak bisa simulasi klik")
             return
         end
         job.pressed = true
         job.pressTime = now
-        status("Lempar: menahan klik, meter naik...")
+        fishStatus("Lempar: menahan klik, meter naik...")
         return
     end
 
-    -- B. Baca power asli dari meter game
     if not (castFill and castFill.Parent) then
         castFill = findCastFill()
     end
@@ -283,48 +741,35 @@ track(RunService.RenderStepped:Connect(function(dt)
     local charging = LocalPlayer:GetAttribute("CastCharge")
     if charging then
         job.sawCharge = true
-        if not job.chargeStart then
-            job.chargeStart = now
-        end
+        if not job.chargeStart then job.chargeStart = now end
     end
 
     local p, ready
     if castFill then
         p = castFill.Size.Y.Scale
-        if p > 0.001 then
-            job.sawPower = true
-        end
+        if p > 0.001 then job.sawPower = true end
         ready = job.sawPower
     elseif job.chargeStart then
-        -- cadangan: GUI meter tidak ketemu, hitung sendiri dari waktu mulai
         local x = ((now - job.chargeStart) * 1.1) % 2
-        if x <= 1 then
-            p = x
-        else
-            p = 2 - x
-        end
+        p = (x <= 1) and x or (2 - x)
         ready = true
     else
-        p = 0
-        ready = false
+        p, ready = 0, false
     end
 
-    -- Game sudah mengakhiri lemparan sendiri (mis. kamu melepas klik duluan)
     if job.sawCharge and not charging then
-        if vDown then mouseUp() end
-        endCastJob(string.format("Lemparan diakhiri di luar script (power terakhir %.2f)", job.lastP))
+        if fishDown then fishMouseUp() end
+        endCastJob(string.format("Lemparan selesai di luar script (power %.2f)", job.lastP))
         return
     end
 
-    -- Sudah menekan tapi meter tidak pernah jalan: klik tidak terbaca game
     if (not job.sawPower) and (not job.sawCharge) and now - job.pressTime > 1.5 then
-        if vDown then mouseUp() end
-        job.tries = job.tries + 1
+        if fishDown then fishMouseUp() end
+        job.tries += 1
         if job.tries >= 3 then
-            endCastJob("GAGAL: klik dari script tidak terbaca game (3x). Coba klik manual.")
+            endCastJob("GAGAL: klik dari script tidak terbaca game (3x)")
             return
         end
-        -- ganti metode input lalu coba lagi
         if inputMode == "EXEC" then
             inputMode = nil
         elseif mouse1press then
@@ -332,7 +777,7 @@ track(RunService.RenderStepped:Connect(function(dt)
         end
         job.pressed = false
         job.pressAt = now + 0.3
-        status("Klik tidak terbaca, ganti metode input lalu coba lagi...")
+        fishStatus("Klik tidak terbaca, ganti metode input...")
         return
     end
 
@@ -341,30 +786,26 @@ track(RunService.RenderStepped:Connect(function(dt)
     job.lastP = p
     if not ready then return end
 
-    -- Kompensasi lag: nilai yang kita baca sudah telat sekitar 2 frame, dan
-    -- pelepasan klik butuh waktu sampai terbaca game. Meter naik 1.1 per detik.
     local lead = 1.1 * (2 * avgDt + 0.02)
     local shouldRelease
     if rising then
         shouldRelease = p >= math.max(PERFECT + 0.02, math.min(0.97, 1 - lead))
     else
-        -- sedang turun tapi masih aman di zona Perfect
         shouldRelease = p >= PERFECT + lead + 0.01
     end
     if not shouldRelease then return end
 
-    -- C. Lepas klik
-    mouseUp()
+    fishMouseUp()
     castJob = nil
     local releasedAt = now
-    status(string.format("Lempar: dilepas di power %.2f, menunggu hasil...", p))
+    fishStatus(string.format("Lempar: dilepas di power %.2f, menunggu...", p))
     task.delay(1.2, function()
         if not alive then return end
         if LocalPlayer:GetAttribute("FishState") == "fight" then return end
         if lastPerfectTime >= releasedAt then
-            status(string.format("Lempar PERFECT (power %.2f). Menunggu ikan...", p))
+            fishStatus(string.format("Lempar PERFECT (%.2f). Menunggu ikan...", p))
         else
-            status(string.format("Lempar TIDAK perfect (power %.2f). Menunggu ikan...", p))
+            fishStatus(string.format("Lempar biasa (%.2f). Menunggu ikan...", p))
         end
     end)
 end))
@@ -375,30 +816,23 @@ track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
     local now = os.clock()
     failCount = 0
     awaitingCastSince = nil
-    stats.casts = stats.casts + 1
-    updateStats()
+    fishStats.casts += 1
+    updateFishStats()
 
-    -- ingat posisi klik kamu (hanya kalau klik itu baru saja terjadi)
     if lastClickPos and now - lastClickTime < 2.5 then
         recastPos = lastClickPos
     end
-
-    if S.autoCast then
+    if Fish.autoCast then
         startCastJob()
     end
 end))
 
 track(LocalPlayer:GetAttributeChangedSignal("CastPerfect"):Connect(function()
     lastPerfectTime = os.clock()
-    stats.perfect = stats.perfect + 1
-    updateStats()
+    fishStats.perfect += 1
+    updateFishStats()
 end))
 
-------------------------------------------------------------
--- 6. AUTO TARIK IKAN (ikuti bar minigame)
-------------------------------------------------------------
--- Mencari elemen GUI minigame milik game (nama aslinya hanya "Frame",
--- jadi dicari lewat ukuran dan ZIndex-nya).
 local function findMinigame()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     local gui = pg and pg:FindFirstChild("FishingMinigame")
@@ -406,97 +840,69 @@ local function findMinigame()
 
     local panel
     for _, c in ipairs(gui:GetChildren()) do
-        if c:IsA("Frame") then
-            panel = c
-            break
-        end
+        if c:IsA("Frame") then panel = c break end
     end
     if not panel then return nil end
 
     local inner
     for _, c in ipairs(panel:GetChildren()) do
-        if c:IsA("Frame") then
-            inner = c
-            break
-        end
+        if c:IsA("Frame") then inner = c break end
     end
     if not inner then return nil end
 
     local track_, label
     for _, c in ipairs(inner:GetChildren()) do
-        if c:IsA("Frame") and c.Size.Y.Offset == 34 and not track_ then
-            track_ = c
-        end
-        if c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not label then
-            label = c
-        end
+        if c:IsA("Frame") and c.Size.Y.Offset == 34 and not track_ then track_ = c end
+        if c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not label then label = c end
     end
     if not track_ then return nil end
 
     local bar, marker
     for _, c in ipairs(track_:GetChildren()) do
         if c:IsA("Frame") then
-            if c.ZIndex == 2 then
-                bar = c
-            elseif c.ZIndex == 4 then
-                marker = c
-            end
+            if c.ZIndex == 2 then bar = c
+            elseif c.ZIndex == 4 then marker = c end
         end
     end
     if not (bar and marker) then return nil end
-
     return { panel = panel, label = label, bar = bar, marker = marker }
 end
 
-local refs = nil
-local reelHolding = false
-local lastX = nil
-local vEst = 0
-local warnedGui = false
+local refs, reelHolding, lastX, vEst, warnedGui = nil, false, nil, 0, false
 
 local function setReelHold(want)
     if want and not reelHolding then
-        if mouseDown() then
-            reelHolding = true
-        end
+        if fishMouseDown() then reelHolding = true end
     elseif (not want) and reelHolding then
-        mouseUp()
+        fishMouseUp()
         reelHolding = false
     end
 end
 
 track(RunService.RenderStepped:Connect(function(dt)
     if not alive then return end
-
-    local fighting = S.autoReel and LocalPlayer:GetAttribute("FishState") == "fight"
+    local fighting = Fish.autoReel and LocalPlayer:GetAttribute("FishState") == "fight"
     if fighting then
         if not (refs and refs.bar.Parent and refs.marker.Parent) then
             refs = findMinigame()
         end
-
         if not refs then
             if not warnedGui then
                 warnedGui = true
-                status("GUI minigame tidak ditemukan")
+                fishStatus("GUI minigame tidak ditemukan")
             end
         elseif refs.panel.Visible then
             local txt = refs.label and refs.label.Text or ""
             if txt ~= "GOT IT!" and txt ~= "The fish got away..." then
-                local x = refs.bar.Position.X.Scale        -- posisi kiri bar putih (0..1)
-                local net = refs.bar.Size.X.Scale          -- lebar bar putih
-                local fx = refs.marker.Position.X.Scale    -- posisi penanda ikan
-
+                local x = refs.bar.Position.X.Scale
+                local net = refs.bar.Size.X.Scale
+                local fx = refs.marker.Position.X.Scale
                 if lastX then
                     local step = math.max(dt, 1 / 240)
-                    local v = (x - lastX) / step
-                    v = math.max(-1.5, math.min(1.5, v))
+                    local v = math.clamp((x - lastX) / step, -1.5, 1.5)
                     vEst = vEst + (v - vEst) * 0.6
-
                     local center = x + net / 2
-                    local target = math.max(net / 2, math.min(1 - net / 2, fx))
-
-                    -- Kalau kita mulai mengerem sekarang, bar akan berhenti di "stop".
-                    -- stop di kiri target -> tahan klik (bar ke kanan); di kanan -> lepas.
+                    local target = math.clamp(fx, net / 2, 1 - net / 2)
                     local stop = center + vEst * LATENCY + vEst * math.abs(vEst) / (2 * ACCEL)
                     setReelHold(stop < target)
                 end
@@ -505,21 +911,14 @@ track(RunService.RenderStepped:Connect(function(dt)
             end
         end
     end
-
-    -- bukan fase tarik ikan: pastikan klik buatan dilepas
     setReelHold(false)
     lastX = nil
     vEst = 0
 end))
 
-------------------------------------------------------------
--- 7. Status ikan, hasil tangkapan, dan lempar ulang
-------------------------------------------------------------
 local fightSeen = false
 local prevState = LocalPlayer:GetAttribute("FishState")
-local lastCycleEnd = 0
-local pendingRecastAt = nil
-local pendingSince = 0
+local lastCycleEnd, pendingRecastAt, pendingSince = 0, nil, 0
 
 local function cycleEnded()
     local now = os.clock()
@@ -533,13 +932,13 @@ local function cycleEnded()
         task.delay(0.15, function()
             local txt = refs and refs.label and refs.label.Text or ""
             if txt == "GOT IT!" then
-                stats.caught = stats.caught + 1
-                status("Ikan didapat!")
+                fishStats.caught += 1
+                fishStatus("Ikan didapat!")
             elseif txt == "The fish got away..." then
-                stats.lost = stats.lost + 1
-                status("Ikan lepas")
+                fishStats.lost += 1
+                fishStatus("Ikan lepas")
             end
-            updateStats()
+            updateFishStats()
         end)
     end
 end
@@ -549,7 +948,7 @@ track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
     if st == "fight" then
         fightSeen = true
         warnedGui = false
-        status("Ikan menggigit! Tarik...")
+        fishStatus("Ikan menggigit! Menarik...")
     end
     if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
         cycleEnded()
@@ -562,23 +961,23 @@ task.spawn(function()
         task.wait(0.25)
         local now = os.clock()
 
-        -- klik lempar ulang tidak memicu lemparan? hitung gagal
         if awaitingCastSince and now - awaitingCastSince > 4 then
             awaitingCastSince = nil
-            failCount = failCount + 1
+            failCount += 1
             if failCount >= 3 then
-                S.autoRecast = false
-                refreshToggles()
-                status("Lempar ulang dimatikan (3x klik tidak memicu lemparan)")
+                Fish.autoRecast = false
+                refreshFishToggles()
+                refreshTabBadges()
+                fishStatus("Lempar ulang dimatikan (3x gagal)")
             else
                 pendingRecastAt = now + 2 + math.random() * 1.5
                 pendingSince = now
             end
         end
 
-        if pendingRecastAt and S.autoCast and S.autoRecast then
+        if pendingRecastAt and Fish.autoCast and Fish.autoRecast then
             if not recastPos then
-                status("Klik air sekali dulu supaya posisi klik terekam")
+                fishStatus("Klik air sekali dulu agar posisi terekam")
                 pendingRecastAt = nil
             elseif now - pendingSince > 25 then
                 pendingRecastAt = nil
@@ -586,11 +985,11 @@ task.spawn(function()
                 and LocalPlayer:GetAttribute("FishState") == nil
                 and not LocalPlayer:GetAttribute("CastCharge")
                 and not castJob
-                and not vDown
+                and not fishDown
                 and not awaitingCastSince then
                 pendingRecastAt = nil
                 awaitingCastSince = now
-                status("Lempar ulang: klik di posisi awal...")
+                fishStatus("Lempar ulang: klik posisi awal...")
                 task.spawn(doRecast, recastPos)
             end
         end
@@ -598,199 +997,565 @@ task.spawn(function()
 end)
 
 ------------------------------------------------------------
--- 8. Membersihkan semuanya
+-- 6. Cleanup total
 ------------------------------------------------------------
 local function cleanup()
     alive = false
     castJob = nil
+    pcall(bpReleaseAll)
     for _, c in ipairs(connections) do
         pcall(function() c:Disconnect() end)
     end
-    if reelHolding or vDown then
-        pcall(mouseUp)
+    if reelHolding or fishDown then
+        pcall(fishMouseUp)
     end
     if ui then
         pcall(function() ui:Destroy() end)
     end
-    env.AutoFishCleanup = nil
+    env.AutoHubCleanup = nil
 end
-env.AutoFishCleanup = cleanup
+env.AutoHubCleanup = cleanup
 
 ------------------------------------------------------------
--- 9. Membuat UI
+-- 7. Modern UI Builder
 ------------------------------------------------------------
-local ON_COLOR = Color3.fromRGB(46, 160, 90)
-local OFF_COLOR = Color3.fromRGB(80, 84, 96)
-local FULL_HEIGHT = 270
+local THEME = {
+    bg = Color3.fromRGB(18, 20, 27),
+    headerTop = Color3.fromRGB(28, 32, 44),
+    headerBot = Color3.fromRGB(20, 23, 32),
+    card = Color3.fromRGB(27, 30, 40),
+    cardHover = Color3.fromRGB(34, 38, 50),
+    inset = Color3.fromRGB(14, 16, 22),
+    border = Color3.fromRGB(52, 58, 76),
+    accent = Color3.fromRGB(92, 130, 255),
+    green = Color3.fromRGB(34, 197, 94),
+    greenSoft = Color3.fromRGB(134, 239, 172),
+    offTrack = Color3.fromRGB(62, 68, 86),
+    text = Color3.fromRGB(240, 243, 250),
+    muted = Color3.fromRGB(148, 156, 178),
+    btn = Color3.fromRGB(45, 51, 68),
+    red = Color3.fromRGB(220, 74, 74),
+}
 
-local function corner(obj, r)
+local function addCorner(obj, px)
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, r)
+    c.CornerRadius = UDim.new(0, px)
     c.Parent = obj
+    return c
+end
+
+local function addStroke(obj, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Color = color or THEME.border
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.Parent = obj
+    return s
+end
+
+local function setSlot(n)
+    BP.slot = math.clamp(n, 2, 9)
+    slotChosen = false
+    if slotLabel then slotLabel.Text = tostring(BP.slot) end
+end
+
+local function setWidth(n)
+    local maxW = 2
+    if BlockConfig and type(BlockConfig.ActionRange) == "number" then
+        maxW = math.clamp(BlockConfig.ActionRange, 1, 2)
+    end
+    BP.width = math.clamp(n, 1, maxW)
+    lastOccs = nil
+    if widthLabel then widthLabel.Text = BP.width .. " tile" end
+end
+
+local function refreshBreakModeBtn()
+    if not breakModeBtn then return end
+    if BP.breakMode == "AUTO" then
+        breakModeBtn.Text = "Auto (F -> Klik -> Direct)"
+    elseif BP.breakMode == "F" then
+        breakModeBtn.Text = "Punch Key (F / Shift)"
+    elseif BP.breakMode == "CLICK" then
+        breakModeBtn.Text = "Klik Kiri (Slot 1)"
+    else
+        breakModeBtn.Text = "Direct Hit (Server)"
+    end
 end
 
 local function buildUI()
     local parent
-    pcall(function()
-        if gethui then parent = gethui() end
-    end)
-    if not parent then
-        pcall(function() parent = game:GetService("CoreGui") end)
-    end
+    pcall(function() if gethui then parent = gethui() end end)
+    if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
 
     ui = Instance.new("ScreenGui")
-    ui.Name = "AutoFishUI"
+    ui.Name = "GrowtopiaAutoHub"
     ui.ResetOnSpawn = false
     ui.DisplayOrder = 999
     ui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-    local okParent = false
-    if parent then
-        okParent = pcall(function() ui.Parent = parent end)
-    end
-    if not okParent then
+    if not pcall(function() ui.Parent = parent end) then
         ui.Parent = LocalPlayer:WaitForChild("PlayerGui")
     end
 
+    local FULL_W, FULL_H = 330, 434
     local main = Instance.new("Frame")
-    main.Size = UDim2.fromOffset(270, FULL_HEIGHT)
-    main.Position = UDim2.new(0, 20, 0.3, 0)
-    main.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
+    main.Size = UDim2.fromOffset(FULL_W, FULL_H)
+    main.Position = UDim2.new(1, -350, 0.5, -FULL_H / 2)
+    main.BackgroundColor3 = THEME.bg
     main.BorderSizePixel = 0
+    main.ClipsDescendants = true
     main.Parent = ui
-    corner(main, 10)
+    addCorner(main, 12)
+    addStroke(main, THEME.border, 1.2, 0.1)
 
-    -- bar judul (bisa digeser)
-    local title = Instance.new("Frame")
-    title.Size = UDim2.new(1, 0, 0, 30)
-    title.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
-    title.BorderSizePixel = 0
-    title.Parent = main
-    corner(title, 10)
+    -- Header
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 44)
+    header.BackgroundColor3 = THEME.headerTop
+    header.BorderSizePixel = 0
+    header.Parent = main
+    addCorner(header, 12)
 
-    local titleText = Instance.new("TextLabel")
-    titleText.BackgroundTransparency = 1
-    titleText.Position = UDim2.fromOffset(12, 0)
-    titleText.Size = UDim2.new(1, -80, 1, 0)
-    titleText.Font = Enum.Font.GothamBold
-    titleText.Text = "Auto Fish v2"
-    titleText.TextSize = 14
-    titleText.TextColor3 = Color3.new(1, 1, 1)
-    titleText.TextXAlignment = Enum.TextXAlignment.Left
-    titleText.Parent = title
+    local headerGrad = Instance.new("UIGradient")
+    headerGrad.Rotation = 90
+    headerGrad.Color = ColorSequence.new(THEME.headerTop, THEME.headerBot)
+    headerGrad.Parent = header
+
+    local headerLine = Instance.new("Frame")
+    headerLine.Size = UDim2.new(1, 0, 0, 1)
+    headerLine.Position = UDim2.new(0, 0, 1, -1)
+    headerLine.BackgroundColor3 = THEME.border
+    headerLine.BorderSizePixel = 0
+    headerLine.Parent = header
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.fromOffset(8, 8)
+    dot.Position = UDim2.fromOffset(14, 18)
+    dot.BackgroundColor3 = THEME.accent
+    dot.BorderSizePixel = 0
+    dot.Parent = header
+    addCorner(dot, 4)
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Position = UDim2.fromOffset(28, 0)
+    titleLbl.Size = UDim2.new(1, -100, 1, 0)
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.Text = "Growtopia Auto Hub"
+    titleLbl.TextSize = 14
+    titleLbl.TextColor3 = THEME.text
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.Parent = header
 
     local body = Instance.new("Frame")
     body.BackgroundTransparency = 1
-    body.Position = UDim2.fromOffset(0, 30)
-    body.Size = UDim2.new(1, 0, 1, -30)
+    body.Position = UDim2.fromOffset(0, 44)
+    body.Size = UDim2.new(1, 0, 1, -44)
     body.Parent = main
 
-    local function titleButton(text, xOffset, onClick)
+    local function headerBtn(txt, xOff, bgCol, onClick)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(24, 22)
-        b.Position = UDim2.new(1, xOffset, 0, 4)
-        b.BackgroundColor3 = Color3.fromRGB(70, 74, 90)
+        b.Size = UDim2.fromOffset(26, 26)
+        b.Position = UDim2.new(1, xOff, 0, 9)
+        b.BackgroundColor3 = bgCol
         b.Font = Enum.Font.GothamBold
-        b.Text = text
-        b.TextSize = 14
-        b.TextColor3 = Color3.new(1, 1, 1)
-        b.AutoButtonColor = true
-        b.Parent = title
-        corner(b, 6)
+        b.Text = txt
+        b.TextSize = 13
+        b.TextColor3 = THEME.text
+        b.AutoButtonColor = false
+        b.Parent = header
+        addCorner(b, 7)
         b.MouseButton1Click:Connect(onClick)
         return b
     end
 
-    titleButton("-", -56, function()
-        body.Visible = not body.Visible
-        if body.Visible then
-            main.Size = UDim2.fromOffset(270, FULL_HEIGHT)
-        else
-            main.Size = UDim2.fromOffset(270, 30)
-        end
+    local collapsed = false
+    headerBtn("-", -64, THEME.btn, function()
+        collapsed = not collapsed
+        body.Visible = not collapsed
+        TweenService:Create(main, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.fromOffset(FULL_W, collapsed and 44 or FULL_H)
+        }):Play()
     end)
-    titleButton("X", -28, function()
-        cleanup()
-    end)
+    headerBtn("X", -34, THEME.red, cleanup)
 
-    -- tombol toggle
-    local function makeToggle(text, y, key)
+    -- Segmented Tab Bar
+    local tabBar = Instance.new("Frame")
+    tabBar.Position = UDim2.fromOffset(12, 10)
+    tabBar.Size = UDim2.new(1, -24, 0, 34)
+    tabBar.BackgroundColor3 = THEME.inset
+    tabBar.BorderSizePixel = 0
+    tabBar.Parent = body
+    addCorner(tabBar, 9)
+    addStroke(tabBar, THEME.border, 1, 0.35)
+
+    local pages = Instance.new("Frame")
+    pages.BackgroundTransparency = 1
+    pages.Position = UDim2.fromOffset(0, 52)
+    pages.Size = UDim2.new(1, 0, 1, -52)
+    pages.Parent = body
+
+    local pageBP = Instance.new("Frame")
+    pageBP.BackgroundTransparency = 1
+    pageBP.Size = UDim2.fromScale(1, 1)
+    pageBP.Parent = pages
+
+    local pageFish = Instance.new("Frame")
+    pageFish.BackgroundTransparency = 1
+    pageFish.Size = UDim2.fromScale(1, 1)
+    pageFish.Visible = false
+    pageFish.Parent = pages
+
+    local activeTab = "BP"
+    local tabBtns = {}
+
+    local function makeTabBtn(id, label, xScale)
         local b = Instance.new("TextButton")
-        b.Size = UDim2.new(1, -20, 0, 34)
-        b.Position = UDim2.new(0, 10, 0, y)
+        b.Position = UDim2.new(xScale, 3, 0, 3)
+        b.Size = UDim2.new(0.5, -6, 1, -6)
         b.Font = Enum.Font.GothamBold
-        b.TextSize = 14
-        b.TextColor3 = Color3.new(1, 1, 1)
+        b.Text = label
+        b.TextSize = 12
         b.AutoButtonColor = false
-        b.Parent = body
-        corner(b, 8)
+        b.Parent = tabBar
+        addCorner(b, 7)
 
-        local function refresh()
-            if S[key] then
-                b.Text = text .. ": ON"
-                b.BackgroundColor3 = ON_COLOR
+        local badge = Instance.new("Frame")
+        badge.Size = UDim2.fromOffset(7, 7)
+        badge.Position = UDim2.new(1, -12, 0.5, -3)
+        badge.BackgroundColor3 = THEME.green
+        badge.Visible = false
+        badge.Parent = b
+        addCorner(badge, 4)
+
+        tabBtns[id] = b
+        return b, badge
+    end
+
+    local btnTabBP
+    btnTabBP, bpTabBadge = makeTabBtn("BP", "Break & Place", 0)
+    local btnTabFish
+    btnTabFish, fishTabBadge = makeTabBtn("FISH", "Auto Fish", 0.5)
+
+    local function switchTab(id)
+        activeTab = id
+        pageBP.Visible = (id == "BP")
+        pageFish.Visible = (id == "FISH")
+        for k, b in pairs(tabBtns) do
+            local sel = (k == id)
+            TweenService:Create(b, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {
+                BackgroundColor3 = sel and THEME.accent or THEME.inset,
+                TextColor3 = sel and Color3.new(1, 1, 1) or THEME.muted,
+            }):Play()
+            b.BackgroundTransparency = sel and 0 or 1
+        end
+    end
+
+    btnTabBP.MouseButton1Click:Connect(function() switchTab("BP") end)
+    btnTabFish.MouseButton1Click:Connect(function() switchTab("FISH") end)
+    switchTab("BP")
+
+    -- Helper UI modern: Card Toggle Switch
+    local function makeSwitchCard(parentFrame, y, text, tbl, key, listToTrack, onChange)
+        local card = Instance.new("TextButton")
+        card.Position = UDim2.fromOffset(12, y)
+        card.Size = UDim2.new(1, -24, 0, 38)
+        card.BackgroundColor3 = THEME.card
+        card.Text = ""
+        card.AutoButtonColor = false
+        card.Parent = parentFrame
+        addCorner(card, 9)
+        local st = addStroke(card, THEME.border, 1, 0.35)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.BackgroundTransparency = 1
+        lbl.Position = UDim2.fromOffset(12, 0)
+        lbl.Size = UDim2.new(1, -70, 1, 0)
+        lbl.Font = Enum.Font.GothamSemibold
+        lbl.Text = text
+        lbl.TextSize = 13
+        lbl.TextColor3 = THEME.text
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = card
+
+        local trackBg = Instance.new("Frame")
+        trackBg.Size = UDim2.fromOffset(40, 20)
+        trackBg.Position = UDim2.new(1, -50, 0.5, -10)
+        trackBg.BorderSizePixel = 0
+        trackBg.Parent = card
+        addCorner(trackBg, 10)
+
+        local knob = Instance.new("Frame")
+        knob.Size = UDim2.fromOffset(14, 14)
+        knob.BackgroundColor3 = Color3.new(1, 1, 1)
+        knob.BorderSizePixel = 0
+        knob.Parent = trackBg
+        addCorner(knob, 7)
+
+        local function refresh(instant)
+            local on = tbl[key]
+            local col = on and THEME.green or THEME.offTrack
+            local kPos = on and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
+            st.Color = on and THEME.green or THEME.border
+            st.Transparency = on and 0.45 or 0.35
+            if instant then
+                trackBg.BackgroundColor3 = col
+                knob.Position = kPos
             else
-                b.Text = text .. ": OFF"
-                b.BackgroundColor3 = OFF_COLOR
+                local ti = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+                TweenService:Create(trackBg, ti, { BackgroundColor3 = col }):Play()
+                TweenService:Create(knob, ti, { Position = kPos }):Play()
             end
         end
-        table.insert(toggleRefreshers, refresh)
-        refresh()
 
-        b.MouseButton1Click:Connect(function()
-            S[key] = not S[key]
-            refresh()
-            if key == "autoRecast" and S.autoRecast and not S.autoCast then
-                status("Nyalakan Auto Lempar juga, lempar ulang butuh itu")
-            end
+        if listToTrack then table.insert(listToTrack, function() refresh(false) end) end
+        refresh(true)
+
+        card.MouseEnter:Connect(function() card.BackgroundColor3 = THEME.cardHover end)
+        card.MouseLeave:Connect(function() card.BackgroundColor3 = THEME.card end)
+        card.MouseButton1Click:Connect(function()
+            tbl[key] = not tbl[key]
+            refresh(false)
+            refreshTabBadges()
+            if onChange then onChange(tbl[key]) end
         end)
     end
 
-    makeToggle("Auto Lempar (Perfect)", 8, "autoCast")
-    makeToggle("Auto Tarik Ikan", 48, "autoReel")
-    makeToggle("Auto Lempar Ulang", 88, "autoRecast")
+    -- Helper Stepper Card
+    local function makeStepperCard(parentFrame, y, titleTxt, onDelta)
+        local card = Instance.new("Frame")
+        card.Position = UDim2.fromOffset(12, y)
+        card.Size = UDim2.new(1, -24, 0, 34)
+        card.BackgroundColor3 = THEME.card
+        card.Parent = parentFrame
+        addCorner(card, 9)
+        addStroke(card, THEME.border, 1, 0.35)
 
-    statusLabel = Instance.new("TextLabel")
-    statusLabel.BackgroundTransparency = 1
-    statusLabel.Position = UDim2.fromOffset(12, 132)
-    statusLabel.Size = UDim2.new(1, -24, 0, 48)
-    statusLabel.Font = Enum.Font.Gotham
-    statusLabel.TextSize = 12
-    statusLabel.TextColor3 = Color3.fromRGB(210, 214, 225)
-    statusLabel.TextWrapped = true
-    statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-    statusLabel.TextYAlignment = Enum.TextYAlignment.Top
-    statusLabel.Parent = body
+        local lbl = Instance.new("TextLabel")
+        lbl.BackgroundTransparency = 1
+        lbl.Position = UDim2.fromOffset(12, 0)
+        lbl.Size = UDim2.new(0.5, 0, 1, 0)
+        lbl.Font = Enum.Font.GothamSemibold
+        lbl.Text = titleTxt
+        lbl.TextSize = 12
+        lbl.TextColor3 = THEME.muted
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = card
 
-    statsLabel = Instance.new("TextLabel")
-    statsLabel.BackgroundTransparency = 1
-    statsLabel.Position = UDim2.fromOffset(12, 184)
-    statsLabel.Size = UDim2.new(1, -24, 0, 18)
-    statsLabel.Font = Enum.Font.GothamBold
-    statsLabel.TextSize = 12
-    statsLabel.TextColor3 = Color3.fromRGB(150, 220, 170)
-    statsLabel.TextXAlignment = Enum.TextXAlignment.Left
-    statsLabel.Parent = body
+        local valLbl = Instance.new("TextLabel")
+        valLbl.BackgroundTransparency = 1
+        valLbl.Position = UDim2.new(1, -126, 0, 0)
+        valLbl.Size = UDim2.fromOffset(54, 34)
+        valLbl.Font = Enum.Font.GothamBold
+        valLbl.TextSize = 13
+        valLbl.TextColor3 = THEME.text
+        valLbl.TextXAlignment = Enum.TextXAlignment.Center
+        valLbl.Parent = card
 
-    local hint = Instance.new("TextLabel")
-    hint.BackgroundTransparency = 1
-    hint.Position = UDim2.fromOffset(12, 204)
-    hint.Size = UDim2.new(1, -24, 0, 30)
-    hint.Font = Enum.Font.Gotham
-    hint.TextSize = 11
-    hint.TextColor3 = Color3.fromRGB(130, 134, 150)
-    hint.TextWrapped = true
-    hint.TextXAlignment = Enum.TextXAlignment.Left
-    hint.TextYAlignment = Enum.TextYAlignment.Top
-    hint.Text = "Lemparan pertama: klik air lalu tahan, script yang melepas di puncak."
-    hint.Parent = body
+        local function stepBtn(txt, xOff, d)
+            local b = Instance.new("TextButton")
+            b.Size = UDim2.fromOffset(26, 24)
+            b.Position = UDim2.new(1, xOff, 0.5, -12)
+            b.BackgroundColor3 = THEME.btn
+            b.Font = Enum.Font.GothamBold
+            b.Text = txt
+            b.TextSize = 15
+            b.TextColor3 = THEME.text
+            b.Parent = card
+            addCorner(b, 6)
+            b.MouseButton1Click:Connect(function() onDelta(d) end)
+        end
+        stepBtn("-", -66, -1)
+        stepBtn("+", -34, 1)
+        return valLbl
+    end
 
-    updateStats()
-    status("Siap. Nyalakan toggle, lalu klik air dan tahan.")
+    --------------------------------------------------------
+    -- TAB 1: BREAK & PLACE
+    --------------------------------------------------------
+    makeSwitchCard(pageBP, 2, "Auto Break", BP, "autoBreak", nil, function(on)
+        if on then autoStage = 1; breakStallStart = 0 end
+    end)
+    makeSwitchCard(pageBP, 46, "Auto Place", BP, "autoPlace", nil, function(on)
+        if on then slotChosen = false; placePhaseStart = 0 end
+    end)
 
-    -- menggeser jendela lewat bar judul
+    slotLabel = makeStepperCard(pageBP, 90, "Slot Hotbar Blok", function(d) setSlot(BP.slot + d) end)
+    widthLabel = makeStepperCard(pageBP, 130, "Lebar Jangkauan", function(d) setWidth(BP.width + d) end)
+    setSlot(BP.slot)
+    setWidth(BP.width)
+
+    local modeCard = Instance.new("Frame")
+    modeCard.Position = UDim2.fromOffset(12, 170)
+    modeCard.Size = UDim2.new(1, -24, 0, 34)
+    modeCard.BackgroundColor3 = THEME.card
+    modeCard.Parent = pageBP
+    addCorner(modeCard, 9)
+    addStroke(modeCard, THEME.border, 1, 0.35)
+
+    local modeLbl = Instance.new("TextLabel")
+    modeLbl.BackgroundTransparency = 1
+    modeLbl.Position = UDim2.fromOffset(12, 0)
+    modeLbl.Size = UDim2.fromOffset(80, 34)
+    modeLbl.Font = Enum.Font.GothamSemibold
+    modeLbl.Text = "Mode Break"
+    modeLbl.TextSize = 12
+    modeLbl.TextColor3 = THEME.muted
+    modeLbl.TextXAlignment = Enum.TextXAlignment.Left
+    modeLbl.Parent = modeCard
+
+    breakModeBtn = Instance.new("TextButton")
+    breakModeBtn.Position = UDim2.new(0, 96, 0.5, -12)
+    breakModeBtn.Size = UDim2.new(1, -104, 0, 24)
+    breakModeBtn.BackgroundColor3 = THEME.btn
+    breakModeBtn.Font = Enum.Font.GothamBold
+    breakModeBtn.TextSize = 11
+    breakModeBtn.TextColor3 = THEME.text
+    breakModeBtn.Parent = modeCard
+    addCorner(breakModeBtn, 6)
+    refreshBreakModeBtn()
+    breakModeBtn.MouseButton1Click:Connect(function()
+        if BP.breakMode == "AUTO" then BP.breakMode = "F"
+        elseif BP.breakMode == "F" then BP.breakMode = "CLICK"
+        elseif BP.breakMode == "CLICK" then BP.breakMode = "DIRECT"
+        else BP.breakMode = "AUTO" end
+        autoStage = 1
+        breakStallStart = 0
+        punchSet(false)
+        stopClickBreak()
+        refreshBreakModeBtn()
+    end)
+
+    local bpBox = Instance.new("Frame")
+    bpBox.Position = UDim2.fromOffset(12, 212)
+    bpBox.Size = UDim2.new(1, -24, 0, 92)
+    bpBox.BackgroundColor3 = THEME.inset
+    bpBox.Parent = pageBP
+    addCorner(bpBox, 9)
+    addStroke(bpBox, THEME.border, 1, 0.35)
+
+    bpStatusLabel = Instance.new("TextLabel")
+    bpStatusLabel.BackgroundTransparency = 1
+    bpStatusLabel.Position = UDim2.fromOffset(10, 8)
+    bpStatusLabel.Size = UDim2.new(1, -20, 0, 36)
+    bpStatusLabel.Font = Enum.Font.Gotham
+    bpStatusLabel.TextSize = 12
+    bpStatusLabel.TextColor3 = THEME.text
+    bpStatusLabel.TextWrapped = true
+    bpStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bpStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    bpStatusLabel.Parent = bpBox
+
+    bpInfoLabel = Instance.new("TextLabel")
+    bpInfoLabel.BackgroundTransparency = 1
+    bpInfoLabel.Position = UDim2.fromOffset(10, 48)
+    bpInfoLabel.Size = UDim2.new(1, -20, 0, 16)
+    bpInfoLabel.Font = Enum.Font.Gotham
+    bpInfoLabel.TextSize = 11
+    bpInfoLabel.TextColor3 = THEME.accent
+    bpInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bpInfoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    bpInfoLabel.Parent = bpBox
+
+    bpStatsLabel = Instance.new("TextLabel")
+    bpStatsLabel.BackgroundTransparency = 1
+    bpStatsLabel.Position = UDim2.fromOffset(10, 68)
+    bpStatsLabel.Size = UDim2.new(1, -20, 0, 16)
+    bpStatsLabel.Font = Enum.Font.GothamBold
+    bpStatsLabel.TextSize = 12
+    bpStatsLabel.TextColor3 = THEME.greenSoft
+    bpStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bpStatsLabel.Parent = bpBox
+
+    local bpHint = Instance.new("TextLabel")
+    bpHint.BackgroundTransparency = 1
+    bpHint.Position = UDim2.fromOffset(14, 308)
+    bpHint.Size = UDim2.new(1, -28, 0, 26)
+    bpHint.Font = Enum.Font.Gotham
+    bpHint.TextSize = 11
+    bpHint.TextColor3 = THEME.muted
+    bpHint.TextWrapped = true
+    bpHint.TextXAlignment = Enum.TextXAlignment.Left
+    bpHint.Text = "Berdiri menghadap tile, tutup backpack. Tekan RightCtrl untuk hide/show UI."
+    bpHint.Parent = pageBP
+
+    --------------------------------------------------------
+    -- TAB 2: AUTO FISH
+    --------------------------------------------------------
+    makeSwitchCard(pageFish, 2, "Auto Lempar (Perfect)", Fish, "autoCast", fishToggleRefreshers)
+    makeSwitchCard(pageFish, 46, "Auto Tarik Ikan", Fish, "autoReel", fishToggleRefreshers)
+    makeSwitchCard(pageFish, 90, "Auto Lempar Ulang", Fish, "autoRecast", fishToggleRefreshers, function(on)
+        if on and not Fish.autoCast then
+            fishStatus("Nyalakan Auto Lempar juga agar lempar ulang jalan")
+        end
+    end)
+
+    local fishBox = Instance.new("Frame")
+    fishBox.Position = UDim2.fromOffset(12, 140)
+    fishBox.Size = UDim2.new(1, -24, 0, 108)
+    fishBox.BackgroundColor3 = THEME.inset
+    fishBox.Parent = pageFish
+    addCorner(fishBox, 9)
+    addStroke(fishBox, THEME.border, 1, 0.35)
+
+    fishStatusLabel = Instance.new("TextLabel")
+    fishStatusLabel.BackgroundTransparency = 1
+    fishStatusLabel.Position = UDim2.fromOffset(10, 10)
+    fishStatusLabel.Size = UDim2.new(1, -20, 0, 48)
+    fishStatusLabel.Font = Enum.Font.Gotham
+    fishStatusLabel.TextSize = 12
+    fishStatusLabel.TextColor3 = THEME.text
+    fishStatusLabel.TextWrapped = true
+    fishStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+    fishStatusLabel.TextYAlignment = Enum.TextYAlignment.Top
+    fishStatusLabel.Parent = fishBox
+
+    fishStatsLabel = Instance.new("TextLabel")
+    fishStatsLabel.BackgroundTransparency = 1
+    fishStatsLabel.Position = UDim2.fromOffset(10, 62)
+    fishStatsLabel.Size = UDim2.new(1, -20, 0, 18)
+    fishStatsLabel.Font = Enum.Font.GothamBold
+    fishStatsLabel.TextSize = 12
+    fishStatsLabel.TextColor3 = THEME.greenSoft
+    fishStatsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    fishStatsLabel.Parent = fishBox
+
+    local fishCfgLbl = Instance.new("TextLabel")
+    fishCfgLbl.BackgroundTransparency = 1
+    fishCfgLbl.Position = UDim2.fromOffset(10, 84)
+    fishCfgLbl.Size = UDim2.new(1, -20, 0, 16)
+    fishCfgLbl.Font = Enum.Font.Gotham
+    fishCfgLbl.TextSize = 11
+    fishCfgLbl.TextColor3 = THEME.accent
+    fishCfgLbl.TextXAlignment = Enum.TextXAlignment.Left
+    fishCfgLbl.Text = string.format("Batas Perfect: %.2f  |  Toggle UI: RightCtrl", PERFECT)
+    fishCfgLbl.Parent = fishBox
+
+    local fishHint = Instance.new("TextLabel")
+    fishHint.BackgroundTransparency = 1
+    fishHint.Position = UDim2.fromOffset(14, 256)
+    fishHint.Size = UDim2.new(1, -28, 0, 44)
+    fishHint.Font = Enum.Font.Gotham
+    fishHint.TextSize = 11
+    fishHint.TextColor3 = THEME.muted
+    fishHint.TextWrapped = true
+    fishHint.TextXAlignment = Enum.TextXAlignment.Left
+    fishHint.TextYAlignment = Enum.TextYAlignment.Top
+    fishHint.Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Script melepas tepat di zona Perfect dan melempar ulang otomatis."
+    fishHint.Parent = pageFish
+
+    -- Init teks & status awal
+    updateBPStats()
+    refreshBPInfo()
+    bpStatus((BlockConfig and WorldGrid) and "Siap. Nyalakan Auto Break / Auto Place." or "Modul BlockConfig/WorldGrid tidak terbaca.")
+
+    updateFishStats()
+    fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
+    refreshTabBadges()
+
+    -- Dragging header + keybind RightControl hide/show UI
     local dragging, dragStart, startPos = false, nil, nil
-    title.InputBegan:Connect(function(input)
+    header.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
@@ -811,7 +1576,12 @@ local function buildUI()
                 startPos.Y.Scale, startPos.Y.Offset + d.Y)
         end
     end))
+    track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if not gameProcessed and input.KeyCode == Enum.KeyCode.RightControl then
+            main.Visible = not main.Visible
+        end
+    end))
 end
 
 buildUI()
-print("[AutoFish v2] siap dipakai. Batas perfect = " .. tostring(PERFECT))
+print("[GrowtopiaAutoHub] siap dipakai. Perfect=" .. tostring(PERFECT))
