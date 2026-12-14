@@ -800,11 +800,11 @@ do
     local surgBackpack, surgSessionOpen, surgGx, surgGy = {}, false, nil, nil
     local surgState, labKitDone, forceToolNext, countedResult = nil, false, nil, false
     local lastActionAt, lastOpenedAt, failStreak, lastWrenchAt = 0, 0, 0, 0
-    local guards = { antiBioCap = false, antiSeptCap = false, transCap = false, spongeCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
+    local guards = { antiBioCap = false, antiBioFails = 0, antiBioNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
 
     local function resetSessionVars()
         surgState = nil; labKitDone = false; forceToolNext = nil; countedResult = false; failStreak = 0
-        guards = { antiBioCap = false, antiSeptCap = false, transCap = false, spongeCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
+        guards = { antiBioCap = false, antiBioFails = 0, antiBioNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
     end
 
     local function refreshBag()
@@ -994,19 +994,19 @@ do
             return nil, nil, "Menunggu Bird Flu selesai..."
         end
 
-        -- 3. Jaga demam (rate >= 1 langsung obati!), kebersihan, & pendarahan selama operasi
+        -- 3. Hentikan bleed awal, bersihkan dirt, tahan bleed >= 2, & obati demam tinggi/climbing
         if bleed >= 1 and inc == 0 and has("SurgStitches") then
             return "TOOL", "SurgStitches", "Hentikan pendarahan awal -> Stitches"
-        end
-        if rate >= 1 or (temp >= 102.5 and not guards.antiBioCap) then
-            if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Demam/risiko -> Lab Kit"
-            elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics" end
         end
         if dirt >= 2 and not guards.antiSeptCap and has("SurgAntiseptic") then
             return "TOOL", "SurgAntiseptic", "Area kotor -> Antiseptic"
         end
         if bleed >= 2 and inc > 0 and has("SurgClamp") then
             return "TOOL", "SurgClamp", "Perlambat pendarahan -> Clamp"
+        end
+        if (rate >= 2 or temp >= 103.0) and (temp >= 103.0 or not guards.antiBioCap) then
+            if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit"
+            elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics" end
         end
 
         -- 4. Pasien sudah Fixed (atau prosedur fix=false selesai): tutup sayatan & rapikan
@@ -1069,12 +1069,12 @@ do
             return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
         end
 
-        -- 8. Pastikan indikator penting HIJAU sebelum FIX IT (hemat Sponge: hanya vis >= 2)
+        -- 8. Pastikan indikator penting HIJAU sebelum FIX IT (hemat Sponge & hentikan Antibiotics bila temp mentok ~99)
         if not canFix or guards.preFixOps < 6 then
             if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then
                 return "TOOL", "SurgAntiseptic", "Hijaukan Site -> Antiseptic"
             end
-            if rate >= 1 or (temp > 100.4 and not guards.antiBioCap) then
+            if (rate >= 1 or temp > 100.4) and not guards.antiBioCap then
                 if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Hijaukan Fever -> Lab Kit"
                 elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Hijaukan Temp/Fever -> Antibiotics" end
             end
@@ -1183,11 +1183,19 @@ do
                                             guards.sameCount = (guards.sameTool == key) and (guards.sameCount + 1) or 1
                                             guards.sameTool = key
                                             if prevSt and res.state then
-                                                if tid == "SurgAntibiotics" and (prevSt.rate or 0) == 0 and (res.state.temp or 0) >= (prevSt.temp or 0) and guards.sameCount >= 2 then guards.antiBioCap = true end
+                                                if tid == "SurgAntibiotics" then
+                                                    local newT, oldT = res.state.temp or 0, prevSt.temp or 0
+                                                    local newR, oldR = res.state.rate or 0, prevSt.rate or 0
+                                                    local isFluDiag = (prevSt.diag == "Bird Flu")
+                                                    if (newR >= oldR and newT >= oldT) or (not isFluDiag and newT <= 99.5 and newR >= oldR) then
+                                                        guards.antiBioNoDrop += 1
+                                                        if (not isFluDiag and newT <= 99.5) or guards.antiBioNoDrop >= 2 then guards.antiBioCap = true end
+                                                    else
+                                                        guards.antiBioNoDrop = 0
+                                                    end
+                                                end
                                                 if tid == "SurgAntiseptic" and (res.state.dirt or 0) >= (prevSt.dirt or 0) and guards.sameCount >= 2 then guards.antiSeptCap = true end
                                                 if tid == "SurgTransfusion" and (res.state.blood or 0) <= (prevSt.blood or 0) and guards.sameCount >= 2 then guards.transCap = true end
-                                                if tid == "SurgSponge" and (res.state.vis or 0) == 1 and (prevSt.vis or 0) == 1 and guards.sameCount >= 2 then guards.spongeCap = true end
-                                                if tid ~= "SurgSponge" then guards.spongeCap = false end
                                             end
                                             if kind == "FIX" and res.state and not res.state.fixed and res.state.log then Shared.surgStatus("FIX: " .. tostring(res.state.log)) end
                                             if tid == "SurgLabKit" and (res.state == nil or res.state.lab ~= false) then labKitDone = true end
