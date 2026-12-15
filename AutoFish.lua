@@ -800,11 +800,11 @@ do
     local surgBackpack, surgSessionOpen, surgGx, surgGy = {}, false, nil, nil
     local surgState, labKitDone, forceToolNext, countedResult = nil, false, nil, false
     local lastActionAt, lastOpenedAt, failStreak, lastWrenchAt = 0, 0, 0, 0
-    local guards = { antiBioCap = false, antiBioFails = 0, antiBioNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
+    local guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
 
     local function resetSessionVars()
         surgState = nil; labKitDone = false; forceToolNext = nil; countedResult = false; failStreak = 0
-        guards = { antiBioCap = false, antiBioFails = 0, antiBioNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
+        guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
     end
 
     local function refreshBag()
@@ -1016,11 +1016,12 @@ do
                 if has("SurgStitches") then return "TOOL", "SurgStitches", "Menutup pasien (" .. inc .. " inc) -> Stitches" end
                 return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
             end
-            if dirt >= 2 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic" end
-            if (rate >= 2 or (temp >= 104.5 and not guards.antiBioCap)) then
-                if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Lab akhir -> Lab Kit"
+            if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic" end
+            if (rate >= 1 or temp > 99.5) and not guards.closeAntiBioStop then
+                if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Lab akhir (T>" .. string.format("%.0f", temp) .. ") -> Lab Kit"
                 elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan suhu akhir -> Antibiotics" end
             end
+            if blood <= 50 and not guards.transCap and has("SurgTransfusion") then return "TOOL", "SurgTransfusion", "Kuatkan pulse akhir -> Transfusion" end
             return nil, nil, "Menunggu operasi selesai..."
         end
 
@@ -1187,7 +1188,16 @@ do
                                                     local newT, oldT = res.state.temp or 0, prevSt.temp or 0
                                                     local newR, oldR = res.state.rate or 0, prevSt.rate or 0
                                                     local isFluDiag = (prevSt.diag == "Bird Flu")
-                                                    if (newR >= oldR and newT >= oldT) or (not isFluDiag and newT <= 99.5 and newR >= oldR) then
+                                                    if prevSt.fixed or (prevSt.inc == 0 and (prevSt.broken or 0) == 0 and (prevSt.shattered or 0) == 0) then
+                                                        if newT <= 99.5 and newR == 0 then
+                                                            guards.closeAntiBioStop = true
+                                                        elseif newR >= oldR and newT >= oldT then
+                                                            guards.closeAntiNoDrop += 1
+                                                            if guards.closeAntiNoDrop >= 2 then guards.closeAntiBioStop = true end
+                                                        else
+                                                            guards.closeAntiNoDrop = 0
+                                                        end
+                                                    elseif (newR >= oldR and newT >= oldT) or (not isFluDiag and newT <= 99.5 and newR >= oldR) then
                                                         guards.antiBioNoDrop += 1
                                                         if (not isFluDiag and newT <= 99.5) or guards.antiBioNoDrop >= 2 then guards.antiBioCap = true end
                                                     else
