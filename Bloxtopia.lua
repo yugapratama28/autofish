@@ -1352,7 +1352,7 @@ local lastJump,lastWalkX,stuckCheckAt,sweepDir,farmDir=0,nil,0,1,1
 local skipUntil,lastGoalKey,goalStuckAt={},nil,0
 local tempStep,lastPlaceW,lastClearScan,clearCache=nil,0,0,{rem=0,maxY=-1,gx=nil,gy=nil}
 local heldMoveKey,wPunchHeld,wPunchAttr,wClicking,wClickX,wClickY,wClickCell=nil,false,false,false,0,0,nil
-local breakWatch,aimFailCount=nil,0
+local watchList,aimFailCount={},0
 local function wPunchKey()
 local name=LocalPlayer:GetAttribute("Set_punchKey")
 local ok,kc=pcall(function()return Enum.KeyCode[typeof(name)=="string" and name or "F"]end)
@@ -1450,8 +1450,9 @@ aimFailCount=0
 return "click"
 end
 wStopClick()
-local ok,info=Shared.aimAt and Shared.aimAt(tx,ty)
-if ok then
+if not Shared.aimAt then return "fail","aimAt tidak ada" end
+local ok,info=Shared.aimAt(tx,ty)
+if ok and info then
 aimFailCount=0
 wClickX,wClickY=info.X,info.Y
 Input.sendMouseRaw(true,wClickX,wClickY)
@@ -1462,13 +1463,26 @@ end
 aimFailCount+=1
 return "fail",info
 end
+local function addBreakWatch(tx,ty,kind,frontOnly)
+local now=os.clock()
+for _,w in ipairs(watchList)do
+if w.x==tx and w.y==ty and w.kind==kind then w.t=now;return end
+end
+table.insert(watchList,{x=tx,y=ty,kind=kind,frontOnly=frontOnly==true,t=now})
+if #watchList>6 then table.remove(watchList,1)end
+end
 local function checkBreakWatch()
-if breakWatch then
-local cur=cellClearKind(breakWatch.x,breakWatch.y)
-if cur~=breakWatch.kind then
+if #watchList==0 then return end
+local now=os.clock()
+for i=#watchList,1,-1 do
+local w=watchList[i]
+local cur=w.frontOnly and isFarmBreakable(w.x,w.y)or cellClearKind(w.x,w.y)
+if cur~=w.kind then
 worldStats.cleared+=1
 Shared.updateWorldStats()
-breakWatch=nil
+table.remove(watchList,i)
+elseif(now - w.t)>1.5 then
+table.remove(watchList,i)
 end
 end
 end
@@ -1603,7 +1617,7 @@ end
 end
 local bMode,aimInfo=nil,nil
 if best then
-breakWatch={x=best.x,y=best.y,kind=best.kind}
+addBreakWatch(best.x,best.y,best.kind,false)
 bMode,aimInfo=legitBreak(best.x,best.y,px,py)
 if bMode=="click" then
 Shared.worldStatus(string.format("Clear [Klik] (%d,%d): %s",best.x,best.y,tostring(best.kind)))
@@ -1734,7 +1748,7 @@ if isFarmBreakable(dropX,y)then digY=y;break end
 end
 if digY then
 local fg=WG.get(dropX,digY,false)
-breakWatch={x=dropX,y=digY,kind=fg}
+addBreakWatch(dropX,digY,fg,true)
 legitBreak(dropX,digY,px,py)
 Shared.worldStatus(string.format("Gali turun ujung (%d,%d)",dropX,digY))
 else
@@ -1807,7 +1821,7 @@ end
 end
 local bMode=nil
 if bTarget then
-breakWatch={x=bTarget.x,y=bTarget.y,kind=bTarget.fg}
+addBreakWatch(bTarget.x,bTarget.y,bTarget.fg,true)
 bMode=legitBreak(bTarget.x,bTarget.y,px,py)
 if bMode=="click" then
 Shared.worldStatus(string.format("Gali [Klik] (%d,%d): %s",bTarget.x,bTarget.y,tostring(bTarget.fg)))
@@ -1893,7 +1907,7 @@ if py>tempStep.y+2 then tempStep=nil end
 elseif py>=tempStep.y+2 then
 local fgT=WG.get(tempStep.x,tempStep.y,false)
 if fgT=="Dirt" then
-breakWatch={x=tempStep.x,y=tempStep.y,kind="Dirt"}
+addBreakWatch(tempStep.x,tempStep.y,"Dirt",true)
 legitBreak(tempStep.x,tempStep.y,px,py)
 Shared.worldStatus("Hapus pijakan naik sementara...")
 return
@@ -2023,13 +2037,13 @@ if BC.InBounds(gx,curRow)then
 local fgP=WG.get(gx,curRow,false)
 local fgA=WG.get(gx,curRow+1,false)
 if fgA=="Dirt" or fgA=="Rock" or fgA=="Lava" then
-breakWatch={x=gx,y=curRow+1,kind=fgA}
+addBreakWatch(gx,curRow+1,fgA,true)
 local bMode=legitBreak(gx,curRow+1,px,curRow+1)
 Shared.worldStatus("Bersihkan halangan Y=" ..(curRow+1))
 if bMode=="click" then return end
 if bMode=="punch" and isSolidAt(gx,curRow+1)then pauseMove();return end
 elseif gx>=minX and gx<=maxX and(fgP=="Rock" or fgP=="Lava")then
-breakWatch={x=gx,y=curRow,kind=fgP}
+addBreakWatch(gx,curRow,fgP,true)
 legitBreak(gx,curRow,px,curRow+1)
 Shared.worldStatus(string.format("Pecah %s di Y=%d",tostring(fgP),curRow))
 return
@@ -2074,7 +2088,7 @@ end)
 function Shared.onClearToggle(on)
 if on then
 WorldCfg.autoDirtFarm=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
-table.clear(skipUntil);lastClearScan=0;lastGoalKey=nil;sweepDir=1;breakWatch=nil;aimFailCount=0
+table.clear(skipUntil);lastClearScan=0;lastGoalKey=nil;sweepDir=1;table.clear(watchList);aimFailCount=0
 else
 stopWalk();Shared.worldStatus("Auto Clear dimatikan")
 end
@@ -2082,7 +2096,7 @@ end
 function Shared.onDirtFarmToggle(on)
 if on then
 WorldCfg.autoClear=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
-tempStep=nil;farmDir=1;breakWatch=nil;aimFailCount=0;syncDirtBag(true)
+tempStep=nil;farmDir=1;table.clear(watchList);aimFailCount=0;syncDirtBag(true)
 else
 stopWalk();Shared.worldStatus("Auto Dirt Farm dimatikan")
 end
