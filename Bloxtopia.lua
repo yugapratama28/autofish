@@ -1388,8 +1388,34 @@ do
  local lastJump, lastWalkX, stuckCheckAt, sweepDir, farmDir = 0, nil, 0, 1, 1
  local skipUntil, lastGoalKey, goalStuckAt = {}, nil, 0
  local tempStep, lastHitW, lastPlaceW, lastClearScan, clearCache = nil, 0, 0, 0, { rem = 0, maxY = -1, gx = nil, gy = nil }
+ local heldMoveKey = nil
+
+ local function setWalkDir(dir)
+  if UserInputService:GetFocusedTextBox() then dir = 0 end
+  local want = (dir == 1 and Enum.KeyCode.D) or (dir == -1 and Enum.KeyCode.A) or nil
+  if heldMoveKey ~= want then
+   if heldMoveKey then Input.sendKey(false, heldMoveKey) end
+   heldMoveKey = want
+   if heldMoveKey then Input.sendKey(true, heldMoveKey) end
+  end
+ end
+
+ local function triggerJump(hum)
+  if UserInputService:GetFocusedTextBox() then return end
+  local now = os.clock()
+  if (now - lastJump) < 0.38 then return end
+  lastJump = now
+  if hum then hum.Jump = true end
+  task.spawn(function()
+   Input.sendKey(true, Enum.KeyCode.Space)
+   task.wait(0.14)
+   Input.sendKey(false, Enum.KeyCode.Space)
+  end)
+ end
 
  local function stopWalk()
+  setWalkDir(0)
+  Input.sendKey(false, Enum.KeyCode.Space)
   local ch = LocalPlayer.Character
   local hum = ch and ch:FindFirstChildOfClass("Humanoid")
   if hum then hum:Move(Vector3.zero, false) end
@@ -1400,22 +1426,26 @@ do
   local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
   local hum = ch and ch:FindFirstChildOfClass("Humanoid")
   if not (BC and hrp and hum) then return false end
+  if UserInputService:GetFocusedTextBox() then stopWalk(); return false end
   local now = os.clock()
   local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
   local tw = BC.CellToWorld(tx, ty)
   local dxW = tw.X - hrp.Position.X
   if math.abs(dxW) <= 2.2 then
+   setWalkDir(0)
    hum:Move(Vector3.zero, false)
-   if ty > py and (now - lastJump) >= 0.42 then hum.Jump = true; lastJump = now end
+   if ty > py then triggerJump(hum) end
    return true
   end
   local dir = (dxW > 0) and 1 or -1
   if avoidLava and WG then
    if WG.get(px + dir, py, false) == "Lava" or WG.get(px + dir, py - 1, false) == "Lava" then
+    setWalkDir(0)
     hum:Move(Vector3.zero, false)
     return false
    end
   end
+  setWalkDir(dir)
   hum:Move(Vector3.new(dir, 0, 0), false)
   LocalPlayer:SetAttribute("Facing2DLocal", dir)
 
@@ -1432,7 +1462,7 @@ do
    if math.abs(hrp.Position.X - lastWalkX) < 0.25 then shouldJump = true end
    lastWalkX = hrp.Position.X; stuckCheckAt = now
   end
-  if shouldJump and (now - lastJump) >= 0.42 then hum.Jump = true; lastJump = now end
+  if shouldJump then triggerJump(hum) end
   return false
  end
 
@@ -1487,8 +1517,7 @@ do
 
   Shared.worldInfo(string.format("Sisa: %d tile | Top Y=%d | Pos (%d,%d)", clearCache.rem, clearCache.maxY, px, py))
 
-  -- Cari target dalam jangkauan 5x5
-  local upperGlobally = (clearCache.maxY > py)
+  -- Cari target dalam jangkauan 5x5 (selesaikan baris tertinggi maxY dulu sebelum gali ke bawah)
   local best, bestScore = nil, -1e9
   for dy = range, -range, -1 do
    for dx = -range, range do
@@ -1498,8 +1527,8 @@ do
      local sk = skipUntil[tx .. "," .. ty]
      if not (sk and now < sk) then
       local isLava = (kind == "Lava")
-      local allowBelow = isLava or (not upperGlobally) or (ty >= py) or (math.abs(dx) >= 1 and ty >= clearCache.maxY - 1)
-      if allowBelow then
+      local allowLevel = isLava or (ty >= clearCache.maxY) or (ty >= py)
+      if allowLevel then
        local sc = (isLava and 2000 or 0) + (ty >= py and 400 or 0) + ty * 8 - math.abs(dx) * 3 - math.abs(dy) * 2
        if (tx - px) * sweepDir >= 0 then sc += 12 end
        if tx == px + sweepDir and (ty == py or ty == py + 1) then sc += 600 end
@@ -1525,7 +1554,7 @@ do
    end
   end
 
-  -- Gerak normal ke target tertinggi
+  -- Gerak normal ke target tertinggi (selalu jalan jika goal di luar jarak 1 tile atau beda baris)
   if clearCache.gx and clearCache.gy then
    local gKey = clearCache.gx .. "," .. clearCache.gy
    if gKey ~= lastGoalKey then lastGoalKey = gKey; goalStuckAt = now
@@ -1535,7 +1564,7 @@ do
     Shared.worldStatus("Lewati tile tinggi (" .. gKey .. "), cari jalur lain...")
     return
    end
-   if not best or math.abs(clearCache.gx - px) > 1 or clearCache.gy ~= py then
+   if (not best) or math.abs(clearCache.gx - px) > 1 or clearCache.gy ~= py then
     walkToward(clearCache.gx, clearCache.gy, true, true)
    else
     stopWalk()
@@ -1636,7 +1665,7 @@ do
      end
     else
      walkToward(sx, curRow, true, false)
-     if hum and (now - lastJump) >= 0.42 then hum.Jump = true; lastJump = now end
+     triggerJump(hum)
      Shared.worldStatus("Naik ke tangga sementara...")
     end
     return
@@ -1649,11 +1678,11 @@ do
      Shared.worldStatus("Naik & pasang awal Y=" .. curRow)
     else
      walkToward(sx, curRow + 1, true, false)
-     if hum and (now - lastJump) >= 0.42 then hum.Jump = true; lastJump = now end
+     triggerJump(hum)
     end
     return
    else
-    if hum and (now - lastJump) >= 0.42 then hum.Jump = true; lastJump = now end
+    triggerJump(hum)
     Shared.worldStatus("Naik menuju Y=" .. curRow .. "...")
     return
    end
