@@ -162,7 +162,7 @@ do
 end
 
 ------------------------------------------------------------
--- 3. ENGINE A: AUTO BREAK & PLACE (v2.5) - FIXED Fish Tank & Special Blocks
+-- 3. ENGINE A: AUTO BREAK & PLACE (v2.5) - FIXED Fish Tank & Special Blocks + SPEED OPTIMIZED
 ------------------------------------------------------------
 do
  local BC, WG, BA = Mods.BlockConfig, Mods.WorldGrid, Mods.BlockAction
@@ -171,6 +171,27 @@ do
  local slotChosen, clickBreaking, breakCell, breakClickX, breakClickY = false, false, nil, 0, 0
  local lastHit, lastPlace, autoStage, breakStallStart = 0, 0, 1, 0
  local bpPhase, lastOccs, lastAction = nil, nil, nil
+
+ -- ========== SPEED CONFIGURATION (Engine A) ==========
+ local BPSpeed = {
+  -- Turbo mode (Direct Remote)
+  turboHitCdMin = 0.04,          -- Min hit cooldown turbo (default 0.06)
+  turboPlaceCd = 0.08,           -- Place cooldown turbo (default 0.125)
+  -- Legit mode (KeyPunch + Click)
+  legitHitCdMin = 0.05,          -- Min hit cooldown legit
+  legitPlaceCd = 0.15,           -- Place cooldown legit
+  -- Click mode
+  clickAimRetryDelay = 0.15,     -- Delay retry aim (default 0.3)
+  -- Auto stage thresholds
+  stage1Timeout = 1.5,           -- Stage 1 -> 2 (default 2.2)
+  stage2Timeout = 1.5,           -- Stage 2 -> 3 (default 2.2)
+  -- Place timeout
+  placeTimeout = 1.2,            -- Place timeout (default 1.8)
+  -- Slot cache
+  slotSwitchDelay = 0.06,        -- Delay switch slot (default 0.08)
+  slotVerifyDelay = 0.15,        -- Verify item in slot (default 0.25)
+ }
+ -- ===================================================
 
  -- FIX: Daftar blok khusus yang butuh penanganan khusus (Fish Tank, Sign, dll)
  local SpecialBreakBlocks = {
@@ -236,15 +257,15 @@ do
  end
  local function ensureBlockSlot()
   if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then return true end
-  Input.tapKey(Input.slotKeyCode(BP.slot)); task.wait(0.12)
+  Input.tapKey(Input.slotKeyCode(BP.slot)); task.wait(BPSpeed.slotSwitchDelay)
   return LocalPlayer:GetAttribute("HotbarTool") == "Item"
  end
  local function getPlaceItemId()
   if slotCache[BP.slot] then return slotCache[BP.slot] end
   Input.tapKey(Input.slotKeyCode(BP.slot))
-  task.wait(0.08)
+  task.wait(BPSpeed.slotSwitchDelay)
   local t0 = os.clock()
-  while alive and os.clock() - t0 < 0.25 do
+  while alive and os.clock() - t0 < BPSpeed.slotVerifyDelay do
    if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then break end
    task.wait(0.02)
   end
@@ -332,7 +353,8 @@ do
   local blockId = fg or bg
   if blockId and isSpecialBlock(blockId) then
    local now = os.clock()
-   local hitCd = math.max(0.06, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005)
+   local hitCdBase = 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005
+   local hitCd = math.max(BPSpeed.turboHitCdMin, hitCdBase)
    if (now - lastHit) >= hitCd then
     lastHit = now
     BA:FireServer("Hit", target.x, target.y)
@@ -431,7 +453,11 @@ do
   end
 
   local now = os.clock()
-  local hitCd = math.max(0.06, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005)
+  -- SPEED: Hit cooldown berdasarkan mode
+  local hitCdBase = 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005
+  local hitCd = (mode == "TURBO") and math.max(BPSpeed.turboHitCdMin, hitCdBase) or math.max(BPSpeed.legitHitCdMin, hitCdBase)
+  local placeCd = (mode == "TURBO") and BPSpeed.turboPlaceCd or BPSpeed.legitPlaceCd
+
   if bpPhase == "break" then
    stopPlacing(); slotChosen = false; placePhaseStart = 0
    if anyOcc then
@@ -467,15 +493,15 @@ do
       if clickBreaking and breakCell and (breakCell.x ~= target.x or breakCell.y ~= target.y) then stopClickBreak(); return end
       if not clickBreaking then
        local ok, info = aimAt(target.x, target.y)
-       if not ok then Shared.bpStatus("Pecah: " .. tostring(info)); task.wait(0.3); return end
+       if not ok then Shared.bpStatus("Pecah: " .. tostring(info)); task.wait(BPSpeed.clickAimRetryDelay); return end
        breakClickX, breakClickY = info.X, info.Y
        Input.sendMouseRaw(true, breakClickX, breakClickY); clickBreaking = true; breakCell = target
       end
      end
     else
      local stalled = now - breakStallStart
-     if autoStage == 1 and stalled > 2.2 then autoStage = 2; breakStallStart = now
-     elseif autoStage == 2 and stalled > 2.2 then autoStage = 3; breakStallStart = now end
+     if autoStage == 1 and stalled > BPSpeed.stage1Timeout then autoStage = 2; breakStallStart = now
+     elseif autoStage == 2 and stalled > BPSpeed.stage2Timeout then autoStage = 3; breakStallStart = now end
      if autoStage == 3 then
       punchSet(false); stopClickBreak()
       if target and BA and (now - lastHit) >= hitCd then
@@ -508,7 +534,7 @@ do
      if not itemId then Shared.bpStatus("Slot " .. BP.slot .. " kosong / habis"); task.wait(0.25); return end
      local def = BC.ById and BC.ById[itemId]
      if def and def.Usable and not def.SprayHours and not def.Bait then Shared.bpStatus("Item slot " .. BP.slot .. " bukan blok"); task.wait(0.25); return end
-     if (now - lastPlace) >= 0.125 then
+     if (now - lastPlace) >= placeCd then
       lastPlace = now; BA:FireServer("Place", target.x, target.y, itemId)
       Shared.bpStatus((movedAway and "Jarak Jauh Place: " or "Turbo Place: ") .. tostring(itemId))
      end
@@ -517,11 +543,11 @@ do
      if placing and placeCell and (placeCell.x ~= target.x or placeCell.y ~= target.y) then stopPlacing(); return end
      if not placing then
       local ok, info = aimAt(target.x, target.y)
-      if not ok then Shared.bpStatus("Taruh: " .. tostring(info)); task.wait(0.35); return end
+      if not ok then Shared.bpStatus("Taruh: " .. tostring(info)); task.wait(0.25); return end
       placeX, placeY = info.X, info.Y; Input.sendMouseRaw(true, placeX, placeY)
       placing = true; placeCell = target; placeStart = now; Shared.bpStatus("Menaruh blok...")
-     elseif now - placeStart > 1.8 then
-      stopPlacing(); slotChosen = false; Shared.bpStatus("Taruh timeout"); task.wait(0.25)
+     elseif now - placeStart > BPSpeed.placeTimeout then
+      stopPlacing(); slotChosen = false; Shared.bpStatus("Taruh timeout"); task.wait(0.15)
      end
     end
    else
@@ -581,10 +607,25 @@ do
 end
 
 ------------------------------------------------------------
--- 4. ENGINE B: AUTO FISH (v2.9 + SILENT INSTANT LAND)
+-- 4. ENGINE B: AUTO FISH (v2.9 + SILENT INSTANT LAND) - SPEED OPTIMIZED
 ------------------------------------------------------------
 do
  local FA, PERFECT, ACCEL, LATENCY = Mods.FishingAction, Mods.PERFECT, Mods.ACCEL, Mods.LATENCY
+
+ -- ========== SPEED CONFIGURATION (Engine B - Auto Fish) ==========
+ local FishSpeed = {
+  castPressDelay = 0.01,         -- Delay sebelum press (instantCatch mode, default 0.02)
+  castChargeTimeout = 0.45,      -- Timeout waiting for charge (default 0.55)
+  perfectLeadFactor = 1.05,      -- Faktor lead time perfect cast (default 1.1)
+  instantLandDelay = 0.3,        -- Delay sebelum instant land (default 0.4)
+  instantLandInterval = 0.1,     -- Interval coba instant land (default 0.15)
+  recastDelayMin = 0.03,         -- Min delay auto recast (default 0.05)
+  recastDelayMax = 1.0,          -- Max delay auto recast (default 1.4)
+  minigameSuppressTime = 0.8,    -- Waktu suppress minigame (default 1.2)
+  failRecastDelay = 0.3,         -- Delay recast setelah fail (default 0.5)
+ }
+ -- ===============================================================
+
  local fishDown, fishHeldPos = false, nil
  local lastClickPos, lastClickTime, recastPos = nil, 0, nil
  local castJob, castFill, avgDt, lastPerfectTime, failCount, awaitingCastSince = nil, nil, 1 / 60, 0, 0, nil
@@ -1510,8 +1551,8 @@ do
   local tw = BC.CellToWorld(tx, ty)
   local dxW = tw.X - hrp.Position.X
 
-  -- FIX: Toleransi kedekatan diperbesar sedikit
-  if math.abs(dxW) <= 2.5 then
+  -- FIX: Toleransi kedekatan dari config
+  if math.abs(dxW) <= SpeedConfig.dirtWalkTolerance then
    setWalkDir(0)
    hum:Move(Vector3.zero, false)
    if ty > py then triggerJump(hum) end
@@ -1538,10 +1579,10 @@ do
    shouldJump = true
   end
 
-  -- FIX: Stuck detection lebih agresif
+  -- FIX: Stuck detection dari config
   if lastWalkX == nil then lastWalkX = hrp.Position.X; stuckCheckAt = now
-  elseif (now - stuckCheckAt) >= 0.3 then
-   if math.abs(hrp.Position.X - lastWalkX) < 0.2 then shouldJump = true end
+  elseif (now - stuckCheckAt) >= SpeedConfig.dirtStuckCheckInterval then
+   if math.abs(hrp.Position.X - lastWalkX) < SpeedConfig.dirtStuckThreshold then shouldJump = true end
    lastWalkX = hrp.Position.X; stuckCheckAt = now
   end
   if shouldJump then triggerJump(hum) end
@@ -1590,8 +1631,8 @@ do
   local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
   local range = getRange()
 
-  -- FIX: Scan ulang lebih sering jika cache stale
-  if (now - lastClearScan) >= 0.3 or not (clearCache.gx and cellClearKind(clearCache.gx, clearCache.gy)) then
+  -- SPEED: Scan interval dari config
+  if (now - lastClearScan) >= SpeedConfig.clearScanInterval or not (clearCache.gx and cellClearKind(clearCache.gx, clearCache.gy)) then
    scanClearWorld(px, py)
   end
   if clearCache.rem == 0 then
@@ -1628,14 +1669,14 @@ do
    end
   end
 
-  local hitCd = math.max(0.06, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005)
+  local hitCd = math.max(SpeedConfig.clearHitCdMin, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005)
   if best then
    if (now - lastHitW) >= hitCd then
     lastHitW = now
     local beforeKind = best.kind
     BA:FireServer("Hit", best.x, best.y)
     Shared.worldStatus(string.format("Clear (%d,%d): %s", best.x, best.y, tostring(beforeKind)))
-    task.delay(0.18, function()
+    task.delay(SpeedConfig.clearVerifyDelay, function()
      if alive and cellClearKind(best.x, best.y) ~= beforeKind then
       worldStats.cleared += 1; Shared.updateWorldStats()
      end
@@ -1647,9 +1688,9 @@ do
   if clearCache.gx and clearCache.gy then
    local gKey = clearCache.gx .. "," .. clearCache.gy
    if gKey ~= lastGoalKey then lastGoalKey = gKey; goalStuckAt = now
-   -- FIX: Timeout stuck diperpendek & kondisi dilebarkan
-   elseif (now - goalStuckAt) > 3.5 and clearCache.gy > py + 1 then
-    skipUntil[gKey] = now + 20
+   -- SPEED: Timeout stuck & skip duration dari config
+   elseif (now - goalStuckAt) > SpeedConfig.clearStuckTimeout and clearCache.gy > py + 1 then
+    skipUntil[gKey] = now + SpeedConfig.clearSkipDuration
     clearCache.gx = nil
     Shared.worldStatus("Lewati tile tinggi (" .. gKey .. "), cari jalur lain...")
     return
@@ -1715,7 +1756,7 @@ do
   if tempStep and py >= curRow + 1 and math.abs(tempStep.x - px) <= range and math.abs(tempStep.y - py) <= range then
    local fgT = WG.get(tempStep.x, tempStep.y, false)
    if fgT == "Dirt" then
-    if (now - lastHitW) >= 0.21 then lastHitW = now; BA:FireServer("Hit", tempStep.x, tempStep.y) end
+    if (now - lastHitW) >= SpeedConfig.dirtHitCd then lastHitW = now; BA:FireServer("Hit", tempStep.x, tempStep.y) end
     Shared.worldStatus("Hapus pijakan naik sementara...")
     return
    else
@@ -1753,7 +1794,7 @@ do
     local sx = math.clamp(px + d, minX, maxX)
     -- FIX: Cek apakah bisa tempatin di depan & tidak ada blok di atas
     if WG.get(sx, curRow - 1, false) == nil and WG.get(sx, curRow, false) == nil then
-     if (now - lastPlaceW) >= 0.13 then
+     if (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
       lastPlaceW = now
       BA:FireServer("Place", sx, curRow - 1, "Dirt")
       tempStep = { x = sx, y = curRow - 1 }
@@ -1768,7 +1809,7 @@ do
     return
    elseif py == curRow then
     local sx = math.clamp(px + d, minX, maxX)
-    if WG.get(sx, curRow, false) == nil and (now - lastPlaceW) >= 0.13 then
+    if WG.get(sx, curRow, false) == nil and (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
      lastPlaceW = now
      BA:FireServer("Place", sx, curRow, "Dirt")
      dirtCount = math.max(0, dirtCount - 1); worldStats.dirtPlaced += 1; Shared.updateWorldStats()
@@ -1802,7 +1843,7 @@ do
   local placedNow = false
   for _, gx in ipairs(placeCandidates) do
    if gx >= minX and gx <= maxX and math.abs(gx - px) <= range and BC.InBounds(gx, curRow) and WG.get(gx, curRow, false) == nil then
-    if (now - lastPlaceW) >= 0.13 then
+    if (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
      lastPlaceW = now
      BA:FireServer("Place", gx, curRow, "Dirt")
      dirtCount = math.max(0, dirtCount - 1); worldStats.dirtPlaced += 1; Shared.updateWorldStats()
