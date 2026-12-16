@@ -49,7 +49,7 @@ local Surg = { autoSolve = false, autoClose = true, autoWrench = false, delay = 
 local surgStats = { success = 0, fail = 0, actions = 0 }
 local WorldCfg = { autoClear = false, autoDirtFarm = false, leaveMargin = true }
 local worldStats = { cleared = 0, dirtPlaced = 0 }
-local GeigerCfg = { autoHunt = false, autoWalkCharge = true, autoCharger = false }
+local GeigerCfg = { autoHunt = false, autoWalkCharge = false, autoCharger = false }
 local geigerStats = { found = 0, charged = 0, lastReward = "-" }
 local Misc = { antiAfk = true, afkCount = 0 }
 
@@ -171,7 +171,7 @@ do
   if Shared.fishTabBadge then Shared.fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast) end
   if Shared.surgTabBadge then Shared.surgTabBadge.Visible = (Surg.autoSolve or Surg.autoWrench) end
   if Shared.worldTabBadge then Shared.worldTabBadge.Visible = (WorldCfg.autoClear or WorldCfg.autoDirtFarm) end
-  if Shared.geigerTabBadge then Shared.geigerTabBadge.Visible = GeigerCfg.autoHunt end
+  if Shared.geigerTabBadge then Shared.geigerTabBadge.Visible = (GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger) end
  end
 end
 
@@ -2284,7 +2284,7 @@ do
     RunService.Heartbeat:Wait()
     local ok, err = pcall(dirtFarmStep)
     if not ok then stopWalk(); Shared.worldStatus("Error Dirt Farm: " .. tostring(err)); task.wait(0.5) end
-   elseif not GeigerCfg.autoHunt then
+   elseif not (GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger) then
     if wPunchHeld or wClicking or heldMoveKey or lastWalkX ~= nil then stopWalk() end
     task.wait(0.15)
    else
@@ -2302,7 +2302,10 @@ do
  function Shared.onClearToggle(on)
   if on then
    WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles()
-   if GeigerCfg.autoHunt then GeigerCfg.autoHunt = false; Shared.refreshGeigerToggles() end
+   if GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger then
+    GeigerCfg.autoHunt = false; GeigerCfg.autoWalkCharge = false; GeigerCfg.autoCharger = false
+    Shared.refreshGeigerToggles()
+   end
    Shared.refreshTabBadges()
    table.clear(skipUntil); lastClearScan = 0; lastGoalKey = nil; sweepDir = 1; table.clear(watchList); aimFailCount = 0
   else
@@ -2312,7 +2315,10 @@ do
  function Shared.onDirtFarmToggle(on)
   if on then
    WorldCfg.autoClear = false; Shared.refreshWorldToggles()
-   if GeigerCfg.autoHunt then GeigerCfg.autoHunt = false; Shared.refreshGeigerToggles() end
+   if GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger then
+    GeigerCfg.autoHunt = false; GeigerCfg.autoWalkCharge = false; GeigerCfg.autoCharger = false
+    Shared.refreshGeigerToggles()
+   end
    Shared.refreshTabBadges()
    tempStep = nil; farmDir = 1; table.clear(watchList); aimFailCount = 0; syncDirtBag(true)
   else
@@ -2356,13 +2362,21 @@ do
   end))
  end
 
- local function getEquippedHand()
+ local function getEquippedInfo()
+  local hand, hasG, hasD = LocalPlayer:GetAttribute("PixelHeld"), false, false
+  if hand == "GeigerCounter" then hasG = true elseif hand == "DeadGeigerCounter" then hasD = true end
   local raw = LocalPlayer:GetAttribute("EquippedJson")
   if typeof(raw) == "string" and raw ~= "" then
    local ok, t = pcall(HttpService.JSONDecode, HttpService, raw)
-   if ok and typeof(t) == "table" then return t.Hand end
+   if ok and typeof(t) == "table" then
+    if t.Hand then hand = t.Hand end
+    for _, v in pairs(t) do
+     if v == "GeigerCounter" then hasG = true
+     elseif v == "DeadGeigerCounter" then hasD = true end
+    end
+   end
   end
-  return LocalPlayer:GetAttribute("PixelHeld")
+  return hand, hasG, hasD
  end
 
  local function getIrradRem()
@@ -2377,7 +2391,7 @@ do
   return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
  end
 
- local lastEquipAt, lastChargerUse, patrolDir, patrolOriginX = 0, 0, 1, nil
+ local lastEquipAt, lastChargerUse, patrolDir, patrolOriginX, patrolStX, patrolStAt = 0, 0, 1, nil, nil, 0
  local stillUntil, stillCooldown, sweepIdx = 0, 0, 1
  local huntDirX, huntDirY, stTime, stPosX = 1, 1, 0, nil
  local bestNear, bestX, bestY = 1e9, nil, nil
@@ -2511,14 +2525,18 @@ do
   local hum = ch and ch:FindFirstChildOfClass("Humanoid")
   if not (hrp and hum) then return end
 
+  local function isGeigerActive()
+   return GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger
+  end
   local now = os.clock()
   syncGBag(false)
+  if not isGeigerActive() then Shared.worldStopWalk(); return end
   local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
   local cw = BC.CellToWorld(px, py)
   local ts = BC.TileSize or 8
   local fx = px + (hrp.Position.X - cw.X) / ts
   local fy = py + (hrp.Position.Y - cw.Y) / ts
-  local hand = getEquippedHand()
+  local hand, eqCharged, eqDead = getEquippedInfo()
   local irrad = getIrradRem()
   local gCharge = tonumber(LocalPlayer:GetAttribute("GeigerCharge")) or 0
   local pct = math.clamp(math.floor(gCharge / RECHARGE_SECS * 100), 0, 100)
@@ -2551,13 +2569,13 @@ do
    end
   end
 
-  -- 2. Jika Irradiated > 0 atau tidak ada GeigerCounter aktif -> Charge
-  local hasCharged = (hand == "GeigerCounter") or (bagGeiger > 0)
-  local hasDead = (hand == "DeadGeigerCounter") or (bagDead > 0)
+  -- 2. Charge Jalan / Charger jika DeadGeiger atau sedang Irradiated
+  local hasCharged = eqCharged or (bagGeiger > 0)
+  local hasDead = eqDead or (bagDead > 0) or (gCharge > 0 and not hasCharged)
 
-  if irrad > 0 or not hasCharged then
+  if (not GeigerCfg.autoHunt) or irrad > 0 or not hasCharged then
    if hasDead and GeigerCfg.autoWalkCharge then
-    if hand ~= "DeadGeigerCounter" and CA then
+    if not eqDead and CA then
      if (now - lastEquipAt) >= 0.9 then
       lastEquipAt = now
       CA:FireServer("Equip", "DeadGeigerCounter")
@@ -2565,13 +2583,17 @@ do
      end
      return
     end
-    if not patrolOriginX then patrolOriginX = px end
+    if not patrolOriginX then patrolOriginX = px; patrolStX = hrp.Position.X; patrolStAt = now end
     local leftX = math.clamp(patrolOriginX - 10, 2, MAX_X - 2)
     local rightX = math.clamp(patrolOriginX + 10, 2, MAX_X - 2)
     local goalX = (patrolDir == 1) and rightX or leftX
     if math.abs(px - goalX) <= 1 or Shared.worldSolid(px + patrolDir, py) then
-     patrolDir = -patrolDir
+     patrolDir = -patrolDir; patrolStX = hrp.Position.X; patrolStAt = now
+    elseif patrolStX and (now - patrolStAt) >= 1.2 then
+     if math.abs(hrp.Position.X - patrolStX) < 0.8 then patrolDir = -patrolDir end
+     patrolStX = hrp.Position.X; patrolStAt = now
     end
+    goalX = (patrolDir == 1) and rightX or leftX
     Shared.worldWalk(goalX, py, true, false, false)
     Shared.geigerStatus(string.format("Charge Jalan (%d%%)%s", pct, irrad > 0 and (" | Irrad " .. fmtTime(irrad)) or ""))
     return
@@ -2596,10 +2618,14 @@ do
    end
 
    Shared.worldPauseMove()
-   if irrad > 0 then
+   if (not GeigerCfg.autoHunt) and hasCharged and not hasDead then
+    Shared.geigerStatus("Geiger Counter 100% penuh! Nyalakan Auto Hunt.")
+   elseif irrad > 0 then
     Shared.geigerStatus("Tunggu Irradiated selesai: " .. fmtTime(irrad))
    elseif not hasCharged then
-    Shared.geigerStatus("Tidak ada Geiger Counter aktif di tas/charger")
+    Shared.geigerStatus("Tidak ada Geiger Counter di tangan/tas/charger")
+   else
+    Shared.geigerStatus("Menunggu charger / cooldown...")
    end
    return
   end
@@ -2774,7 +2800,7 @@ do
 
  task.spawn(function()
   while alive do
-   if GeigerCfg.autoHunt then
+   if GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger then
     if WorldCfg.autoClear or WorldCfg.autoDirtFarm then
      WorldCfg.autoClear = false; WorldCfg.autoDirtFarm = false
      Shared.refreshWorldToggles(); Shared.refreshTabBadges()
@@ -2788,14 +2814,24 @@ do
   end
  end)
 
- function Shared.onGeigerHuntToggle(on)
+ local function onAnyGeigerToggle(on, label)
   if on then
    WorldCfg.autoClear = false; WorldCfg.autoDirtFarm = false
    Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   resetHunt(); patrolOriginX = nil; syncGBag(true)
-  else
-   Shared.worldStopWalk(); Shared.geigerStatus("Auto Geiger dimatikan")
+   patrolOriginX = nil; patrolStX = nil; syncGBag(true)
+  elseif not (GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger) then
+   Shared.worldStopWalk(); Shared.geigerStatus(label .. " dimatikan")
   end
+ end
+ function Shared.onGeigerHuntToggle(on)
+  if on then resetHunt() end
+  onAnyGeigerToggle(on, "Auto Hunt Geiger")
+ end
+ function Shared.onGeigerWalkToggle(on)
+  onAnyGeigerToggle(on, "Auto Charge Jalan")
+ end
+ function Shared.onGeigerChargerToggle(on)
+  onAnyGeigerToggle(on, "Auto Geiger Charger")
  end
 end
 
@@ -3004,8 +3040,8 @@ do
 
  -- TAB 5: AUTO GEIGER
  mkSwitch(pageGeiger, 2, "Auto Hunt Geiger (Radar)", GeigerCfg, "autoHunt", Shared.geigerToggleRefreshers, Shared.onGeigerHuntToggle)
- mkSwitch(pageGeiger, 46, "Auto Charge Jalan (20m)", GeigerCfg, "autoWalkCharge", Shared.geigerToggleRefreshers)
- mkSwitch(pageGeiger, 90, "Auto Pakai Geiger Charger", GeigerCfg, "autoCharger", Shared.geigerToggleRefreshers)
+ mkSwitch(pageGeiger, 46, "Auto Charge Jalan (20m)", GeigerCfg, "autoWalkCharge", Shared.geigerToggleRefreshers, Shared.onGeigerWalkToggle)
+ mkSwitch(pageGeiger, 90, "Auto Pakai Geiger Charger", GeigerCfg, "autoCharger", Shared.geigerToggleRefreshers, Shared.onGeigerChargerToggle)
  local geigerBox = mk("Frame", { Position = UDim2.fromOffset(12, 138), Size = UDim2.new(1, -24, 0, 116), BackgroundColor3 = T.inset }, pageGeiger, 9, 0.35)
  Shared.geigerStatusLabel = mkLbl(geigerBox, 10, 10, -20, 44, 12, T.text, false, true)
  Shared.geigerInfoLabel = mkLbl(geigerBox, 10, 58, -20, 18, 11, T.accent, false, false)
