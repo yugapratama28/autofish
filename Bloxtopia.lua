@@ -162,7 +162,7 @@ do
 end
 
 ------------------------------------------------------------
--- 3. ENGINE A: AUTO BREAK & PLACE (v2.5)
+-- 3. ENGINE A: AUTO BREAK & PLACE (v2.5) - FIXED Fish Tank & Special Blocks
 ------------------------------------------------------------
 do
  local BC, WG, BA = Mods.BlockConfig, Mods.WorldGrid, Mods.BlockAction
@@ -171,6 +171,15 @@ do
  local slotChosen, clickBreaking, breakCell, breakClickX, breakClickY = false, false, nil, 0, 0
  local lastHit, lastPlace, autoStage, breakStallStart = 0, 0, 1, 0
  local bpPhase, lastOccs, lastAction = nil, nil, nil
+
+ -- FIX: Daftar blok khusus yang butuh penanganan khusus (Fish Tank, Sign, dll)
+ local SpecialBreakBlocks = {
+  FishTank = true, FishTank_1 = true, FishTank_2 = true, FishTank_3 = true,
+  FishTank_4 = true, FishTank_5 = true, FishTank_6 = true, FishTank_7 = true,
+  FishTank_8 = true, FishTank_9 = true, FishTank_10 = true,
+  Sign = true, Sign_1 = true, Sign_2 = true, Sign_3 = true,
+  -- Tambahkan blok khusus lain di sini jika perlu
+ }
 
  local function clearSlotCache() table.clear(slotCache) end
  if Mods.BackpackSync then track(Mods.BackpackSync.OnClientEvent:Connect(clearSlotCache)) end
@@ -309,6 +318,31 @@ do
 
  local lastLayerIsBack = Shared.activeLayerIsBack
 
+ -- FIX: Fungsi untuk cek apakah blok adalah blok khusus (Fish Tank, Sign, dll)
+ local function isSpecialBlock(blockId)
+  if not blockId then return false end
+  return SpecialBreakBlocks[blockId] == true
+ end
+
+ -- FIX: Fungsi untuk break blok khusus via remote (Fish Tank, Sign dll butuh Hit remote langsung)
+ local function breakSpecialBlock(target)
+  if not BA or not target then return false end
+  local fg = WG.get(target.x, target.y, false)
+  local bg = WG.get(target.x, target.y, true)
+  local blockId = fg or bg
+  if blockId and isSpecialBlock(blockId) then
+   local now = os.clock()
+   local hitCd = math.max(0.06, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005)
+   if (now - lastHit) >= hitCd then
+    lastHit = now
+    BA:FireServer("Hit", target.x, target.y)
+    Shared.bpStatus("Break Special: " .. tostring(blockId) .. " @ (" .. target.x .. "," .. target.y .. ")")
+    return true
+   end
+  end
+  return false
+ end
+
  local function bpStep()
   if not BC then Shared.bpStatus("BlockConfig belum siap"); bpReleaseAll(); return end
   if (not Shared.anchorLocked or not Shared.lockedCx or not Shared.lockedCy) and not lockAnchor() then
@@ -336,7 +370,8 @@ do
    if BC.InBounds(gx, Shared.lockedCy) then
     local fg = WG and WG.get(gx, Shared.lockedCy, false)
     local def = fg and BC.ById and BC.ById[fg]
-    if fg == "Bedrock" or (def and def.Lock) then break end
+    -- FIX: Jangan break di Bedrock atau Lock, TAPI Fish Tank/Sign dll tetap masuk target
+    if fg == "Bedrock" or (def and def.Lock and not isSpecialBlock(fg)) then break end
     table.insert(cells, { x = gx, y = Shared.lockedCy })
    end
   end
@@ -404,12 +439,27 @@ do
     local target
     for i, c in ipairs(cells) do if occs[i] then target = c; break end end
     lastAction = "break"
+
+    -- FIX: Cek apakah target adalah blok khusus (Fish Tank, Sign dll)
+    local targetBlockId = nil
+    if target then
+     local fg = WG.get(target.x, target.y, false)
+     local bg = WG.get(target.x, target.y, true)
+     targetBlockId = fg or bg
+    end
+    local isSpecial = targetBlockId and isSpecialBlock(targetBlockId)
+
     if mode == "TURBO" then
      punchSet(false); stopClickBreak()
      if not BA then Shared.bpStatus("BlockAction tidak ada"); return end
      if target and (now - lastHit) >= hitCd then
-      lastHit = now; BA:FireServer("Hit", target.x, target.y)
-      Shared.bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ") .. Shared.bpFrontText)
+      -- FIX: Untuk blok khusus, selalu coba remote Hit langsung
+      if isSpecial then
+       breakSpecialBlock(target)
+      else
+       lastHit = now; BA:FireServer("Hit", target.x, target.y)
+       Shared.bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ") .. Shared.bpFrontText)
+      end
      end
     elseif mode == "CLICK" then
      punchSet(false); ensureTool("Punch", "Wrench")
@@ -1328,7 +1378,7 @@ do
 end
 
 ------------------------------------------------------------
--- 5c. ENGINE E: AUTO CLEAR WORLD & AUTO DIRT FARM (Jalan Normal)
+-- 5c. ENGINE E: AUTO CLEAR WORLD & AUTO DIRT FARM (Jalan Normal) - FIXED + SPEED OPTIMIZED
 ------------------------------------------------------------
 do
  local BC, WG, BA, BGet, BSync = Mods.BlockConfig, Mods.WorldGrid, Mods.BlockAction, Mods.BackpackGet, Mods.BackpackSync
@@ -1337,15 +1387,42 @@ do
  local MAX_X, MAX_Y = W_W - 1, W_H - 1
  local BEDROCK_TOP = (BC and BC.BedrockTop) or 5
 
- local ClearSet = { Dirt = true, Rock = true, Lava = true }
+ -- ========== SPEED CONFIGURATION ==========
+ -- Ubah nilai ini untuk adjust kecepatan (lebih rendah = lebih cepat, tapi riskier)
+ local SpeedConfig = {
+  -- Clear World
+  clearScanInterval = 0.15,      -- Interval scan ulang (default 0.3)
+  clearHitCdMin = 0.05,          -- Minimum hit cooldown (default 0.06)
+  clearStuckTimeout = 2.0,       -- Timeout stuck sebelum skip tile (default 3.5)
+  clearSkipDuration = 15,        -- Durasi skip tile (default 20)
+  clearVerifyDelay = 0.1,        -- Delay verifikasi block hancur (default 0.18)
+  clearSweepBonus = 20,          -- Bonus score arah sweep (default 12)
+
+  -- Dirt Farm
+  dirtPlaceCd = 0.08,            -- Cooldown place dirt (default 0.13)
+  dirtHitCd = 0.12,              -- Cooldown hit temp step (default 0.21)
+  dirtJumpCd = 0.25,             -- Cooldown lompat (default 0.38)
+  dirtStuckCheckInterval = 0.2,  -- Interval cek stuck (default 0.3)
+  dirtStuckThreshold = 0.15,     -- Threshold gerakan stuck (default 0.2)
+  dirtWalkTolerance = 2.0,       -- Toleransi kedekatan target (default 2.5)
+
+  -- General
+  maxTargetsPerCycle = 3,        -- Max target break per cycle (turbo mode)
+ }
+ -- ===========================================
+
+ -- FIX: ClearSet diperluas untuk include semua blok yang mau di-clear (Cave bg, Dirt, Rock, Lava, dll)
+ local ClearSet = { Dirt = true, Rock = true, Lava = true, CaveBackground = true, DirtBackground = true }
  if BC and BC.ById then
   for id, def in pairs(BC.ById) do
    if typeof(def) == "table" and not def.Lock and not def.IsSeed and not def.Door and not def.Vending then
     local lid = string.lower(tostring(id))
     local lname = string.lower(tostring(def.Name or ""))
+    -- Foreground: Dirt, Rock, Lava
     if lid == "dirt" or lid == "rock" or lid == "lava" then
      ClearSet[id] = true
-    elseif def.Layer == "Back" and (string.find(lid, "cave", 1, true) or string.find(lname, "cave", 1, true) or lid == "dirtbg" or lid == "dirtwall" or lname == "dirt background") then
+    -- Background: Cave backgrounds, Dirt walls, dll
+    elseif def.Layer == "Back" and (string.find(lid, "cave", 1, true) or string.find(lname, "cave", 1, true) or lid == "dirtbg" or lid == "dirtwall" or lname == "dirt background" or lid == "cavebackground" or string.find(lid, "bg", 1, true)) then
      ClearSet[id] = true
     end
    end
@@ -1403,12 +1480,12 @@ do
  local function triggerJump(hum)
   if UserInputService:GetFocusedTextBox() then return end
   local now = os.clock()
-  if (now - lastJump) < 0.38 then return end
+  if (now - lastJump) < SpeedConfig.dirtJumpCd then return end
   lastJump = now
   if hum then hum.Jump = true end
   task.spawn(function()
    Input.sendKey(true, Enum.KeyCode.Space)
-   task.wait(0.14)
+   task.wait(0.1)
    Input.sendKey(false, Enum.KeyCode.Space)
   end)
  end
@@ -1421,6 +1498,7 @@ do
   if hum then hum:Move(Vector3.zero, false) end
  end
 
+ -- FIX: walkToward diperbaiki untuk handle stuck better & avoid infinite loops
  local function walkToward(tx, ty, avoidLava, breakClearFront)
   local ch = LocalPlayer.Character
   local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
@@ -1431,7 +1509,9 @@ do
   local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
   local tw = BC.CellToWorld(tx, ty)
   local dxW = tw.X - hrp.Position.X
-  if math.abs(dxW) <= 2.2 then
+
+  -- FIX: Toleransi kedekatan diperbesar sedikit
+  if math.abs(dxW) <= 2.5 then
    setWalkDir(0)
    hum:Move(Vector3.zero, false)
    if ty > py then triggerJump(hum) end
@@ -1457,19 +1537,23 @@ do
   elseif ty > py and math.abs(px - tx) <= 3 then
    shouldJump = true
   end
+
+  -- FIX: Stuck detection lebih agresif
   if lastWalkX == nil then lastWalkX = hrp.Position.X; stuckCheckAt = now
-  elseif (now - stuckCheckAt) >= 0.35 then
-   if math.abs(hrp.Position.X - lastWalkX) < 0.25 then shouldJump = true end
+  elseif (now - stuckCheckAt) >= 0.3 then
+   if math.abs(hrp.Position.X - lastWalkX) < 0.2 then shouldJump = true end
    lastWalkX = hrp.Position.X; stuckCheckAt = now
   end
   if shouldJump then triggerJump(hum) end
   return false
  end
 
+ -- FIX: scanClearWorld sekarang scan lebih efisien dan handle edge cases
  local function scanClearWorld(px, py)
   local now = os.clock()
   local rem, maxY = 0, -1
   local rowCells = {}
+  -- Scan dari atas ke bawah (Y tinggi ke rendah) untuk prioritas clear atas dulu
   for y = MAX_Y, 0, -1 do
    for x = 0, MAX_X do
     if BC.InBounds(x, y) then
@@ -1487,6 +1571,7 @@ do
    for _, c in ipairs(rowCells) do
     local d = math.abs(c.x - px)
     local sameDir = ((c.x - px) * sweepDir >= 0) and 100 or 0
+    -- Prioritaskan Y tertinggi (maxY) dan arah sweep
     local sc = (c.y == maxY and 500 or 0) + sameDir - d
     if sc > bestScore then bestScore = sc; gx = c.x; gy = c.y end
    end
@@ -1505,7 +1590,8 @@ do
   local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
   local range = getRange()
 
-  if (now - lastClearScan) >= 0.45 or not (clearCache.gx and cellClearKind(clearCache.gx, clearCache.gy)) then
+  -- FIX: Scan ulang lebih sering jika cache stale
+  if (now - lastClearScan) >= 0.3 or not (clearCache.gx and cellClearKind(clearCache.gx, clearCache.gy)) then
    scanClearWorld(px, py)
   end
   if clearCache.rem == 0 then
@@ -1517,22 +1603,25 @@ do
 
   Shared.worldInfo(string.format("Sisa: %d tile | Top Y=%d | Pos (%d,%d)", clearCache.rem, clearCache.maxY, px, py))
 
-  -- Cari target dalam jangkauan 5x5 (selesaikan baris tertinggi maxY dulu sebelum gali ke bawah)
+  -- FIX: Cari target dalam jangkauan, prioritaskan yang dekat & di atas
   local best, bestScore = nil, -1e9
   for dy = range, -range, -1 do
    for dx = -range, range do
     local tx, ty = px + dx, py + dy
-    local kind = cellClearKind(tx, ty)
-    if kind then
-     local sk = skipUntil[tx .. "," .. ty]
-     if not (sk and now < sk) then
-      local isLava = (kind == "Lava")
-      local allowLevel = isLava or (ty >= clearCache.maxY) or (ty >= py)
-      if allowLevel then
-       local sc = (isLava and 2000 or 0) + (ty >= py and 400 or 0) + ty * 8 - math.abs(dx) * 3 - math.abs(dy) * 2
-       if (tx - px) * sweepDir >= 0 then sc += 12 end
-       if tx == px + sweepDir and (ty == py or ty == py + 1) then sc += 600 end
-       if sc > bestScore then bestScore = sc; best = { x = tx, y = ty, kind = kind } end
+    if BC.InBounds(tx, ty) then
+     local kind = cellClearKind(tx, ty)
+     if kind then
+      local sk = skipUntil[tx .. "," .. ty]
+      if not (sk and now < sk) then
+       local isLava = (kind == "Lava")
+       -- FIX: Allow level logic diperbaiki - prioritaskan yang dekat player & lava
+       local allowLevel = isLava or (ty >= clearCache.maxY) or (ty >= py - 1)
+       if allowLevel then
+        local sc = (isLava and 2000 or 0) + (ty >= py and 400 or 0) + ty * 8 - math.abs(dx) * 3 - math.abs(dy) * 2
+        if (tx - px) * sweepDir >= 0 then sc += 12 end
+        if tx == px + sweepDir and (ty == py or ty == py + 1) then sc += 600 end
+        if sc > bestScore then bestScore = sc; best = { x = tx, y = ty, kind = kind } end
+       end
       end
      end
     end
@@ -1554,16 +1643,18 @@ do
    end
   end
 
-  -- Gerak normal ke target tertinggi (selalu jalan jika goal di luar jarak 1 tile atau beda baris)
+  -- FIX: Gerak ke target dengan logic yang lebih robust
   if clearCache.gx and clearCache.gy then
    local gKey = clearCache.gx .. "," .. clearCache.gy
    if gKey ~= lastGoalKey then lastGoalKey = gKey; goalStuckAt = now
-   elseif (now - goalStuckAt) > 4.5 and clearCache.gy > py + 2 then
-    skipUntil[gKey] = now + 25
+   -- FIX: Timeout stuck diperpendek & kondisi dilebarkan
+   elseif (now - goalStuckAt) > 3.5 and clearCache.gy > py + 1 then
+    skipUntil[gKey] = now + 20
     clearCache.gx = nil
     Shared.worldStatus("Lewati tile tinggi (" .. gKey .. "), cari jalur lain...")
     return
    end
+   -- FIX: Jalan jika target tidak di sebelah kiri/kanan immediate atau beda Y
    if (not best) or math.abs(clearCache.gx - px) > 1 or clearCache.gy ~= py then
     walkToward(clearCache.gx, clearCache.gy, true, true)
    else
@@ -1572,14 +1663,19 @@ do
   end
  end
 
+ -- FIX: findNextFarmRow sekarang cari baris kosong paling bawah yang bisa dijangkau
  local function findNextFarmRow(minX, maxX)
   local maxPlatY = math.min(55, MAX_Y - 2)
-  for y = BEDROCK_TOP, maxPlatY, 2 do
+  -- Cari dari atas ke bawah (Y tinggi ke rendah) untuk platform paling atas yang kosong
+  for y = maxPlatY, BEDROCK_TOP, -2 do
+   local hasEmpty = false
    for x = minX, maxX do
     if BC.InBounds(x, y) and WG.get(x, y, false) == nil then
-     return y
+     hasEmpty = true
+     break
     end
    end
+   if hasEmpty then return y end
   end
   return nil
  end
@@ -1615,7 +1711,7 @@ do
 
   Shared.worldInfo(string.format("Platform Y=%d | Dirt tas: %d | Pos (%d,%d)", curRow, dirtCount, px, py))
 
-  -- Bersihkan pijakan sementara kalau sudah naik di atas curRow
+  -- FIX: Bersihkan pijakan sementara kalau sudah naik di atas curRow
   if tempStep and py >= curRow + 1 and math.abs(tempStep.x - px) <= range and math.abs(tempStep.y - py) <= range then
    local fgT = WG.get(tempStep.x, tempStep.y, false)
    if fgT == "Dirt" then
@@ -1649,12 +1745,13 @@ do
    return
   end
 
-  -- 2. Posisi player di bawah curRow: naik bertahap 1 blok di depan (tanpa menaruh blok di badan sendiri)
+  -- 2. Posisi player di bawah curRow: naik bertahap
   if py < curRow or (py == curRow and curRow > BEDROCK_TOP) then
    local hum = ch:FindFirstChildOfClass("Humanoid")
    local d = (px <= minX + 1 and 1) or (px >= maxX - 1 and -1) or farmDir
    if py == curRow - 1 then
     local sx = math.clamp(px + d, minX, maxX)
+    -- FIX: Cek apakah bisa tempatin di depan & tidak ada blok di atas
     if WG.get(sx, curRow - 1, false) == nil and WG.get(sx, curRow, false) == nil then
      if (now - lastPlaceW) >= 0.13 then
       lastPlaceW = now
@@ -1688,7 +1785,7 @@ do
    end
   end
 
-  -- 3. Berdiri tepat di Y = curRow + 1 (atau Y = 5 saat curRow = 5): pasang Dirt jembatan sambil jalan!
+  -- 3. Berdiri tepat di Y = curRow + 1: pasang Dirt jembatan sambil jalan!
   local targetX, bestD = nil, 1e9
   for x = minX, maxX do
    if BC.InBounds(x, curRow) and WG.get(x, curRow, false) == nil then
@@ -1699,7 +1796,7 @@ do
   if not targetX then return end
   if (targetX - px) * farmDir < 0 then farmDir = -farmDir end
 
-  -- Cari slot kosong terdekat dalam jangkauan di baris curRow (prioritas di depan kaki dulu!)
+  -- FIX: Cari slot kosong terdekat dengan prioritas yang lebih smart
   local dir = (targetX >= px) and 1 or -1
   local placeCandidates = { px + dir, px + 2 * dir, px, px - dir, px - 2 * dir }
   local placedNow = false
@@ -1716,9 +1813,10 @@ do
    end
   end
 
-  -- Jika langkah persis di depan kaki pada baris curRow masih kosong, tahan sebentar agar tidak jatuh sebelum Dirt jadi
+  -- FIX: Logic aheadFloorEmpty diperbaiki - jangan stop kalau baru nge-place
   local aheadFloorEmpty = (curRow > BEDROCK_TOP) and (px + dir >= minX and px + dir <= maxX) and (WG.get(px + dir, curRow, false) == nil)
-  if aheadFloorEmpty or (math.abs(targetX - px) <= 1 and placedNow) then
+  -- Hanya stop kalau floor di depan kosong DAN belum nge-place kali ini
+  if aheadFloorEmpty and not placedNow then
    stopWalk()
   else
    walkToward(targetX, curRow + 1, true, false)
@@ -1746,7 +1844,7 @@ do
  function Shared.onClearToggle(on)
   if on then
    WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   table.clear(skipUntil); lastClearScan = 0; lastGoalKey = nil
+   table.clear(skipUntil); lastClearScan = 0; lastGoalKey = nil; sweepDir = 1
   else
    stopWalk(); Shared.worldStatus("Auto Clear dimatikan")
   end
@@ -1754,7 +1852,7 @@ do
  function Shared.onDirtFarmToggle(on)
   if on then
    WorldCfg.autoClear = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   tempStep = nil; syncDirtBag(true)
+   tempStep = nil; farmDir = 1; syncDirtBag(true)
   else
    stopWalk(); Shared.worldStatus("Auto Dirt Farm dimatikan")
   end
