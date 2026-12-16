@@ -1,2145 +1,2304 @@
---[[
- GROWTOPIA AUTO HUB v4.0
- - Tab 1: BFG (Break & Place Turbo 60Hz, Lock Arah & Posisi, Front & Back)
- - Tab 2: Auto Fish (Perfect Cast + Silent Instant Land + Fix Hold)
- - Tab 3: Auto Surgery (14 Penyakit + 4 Malady + Hemat Sponge)
- - Tab 4: World (Auto Clear World + Auto Dirt Farm Jalan Normal)
- - RightControl: sembunyikan / tampilkan UI kapan saja.
-]]
-
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local Workspace = game:GetService("Workspace")
-local LocalPlayer = Players.LocalPlayer
-
-local env = (getgenv and getgenv()) or _G
-for _, k in ipairs({ "AutoHubCleanup", "AutoBPCleanup", "AutoFishCleanup" }) do
- if env[k] then pcall(env[k]) end
+local Players=game:GetService("Players")
+local ReplicatedStorage=game:GetService("ReplicatedStorage")
+local RunService=game:GetService("RunService")
+local TweenService=game:GetService("TweenService")
+local UserInputService=game:GetService("UserInputService")
+local Workspace=game:GetService("Workspace")
+local LocalPlayer=Players.LocalPlayer
+local env=(getgenv and getgenv())or _G
+for _,k in ipairs({"AutoHubCleanup","AutoBPCleanup","AutoFishCleanup"})do
+if env[k]then pcall(env[k])end
 end
-
-local alive = true
-local connections, CleanupList = {}, {}
-local function track(c) table.insert(connections, c); return c end
-
-local Mods = { PERFECT = 0.85, ACCEL = 3.4, LATENCY = 0.04 }
-pcall(function() Mods.BlockConfig = require(ReplicatedStorage:WaitForChild("BlockConfig", 5)) end)
-pcall(function() Mods.WorldGrid = require(ReplicatedStorage:WaitForChild("WorldGrid", 5)) end)
-for _, name in ipairs({ "BlockAction", "FishingAction", "SurgeryAction", "BackpackGet", "BackpackSync" }) do
- pcall(function() Mods[name] = ReplicatedStorage:WaitForChild(name, 5) end)
+local alive=true
+local connections,CleanupList={},{}
+local function track(c)table.insert(connections,c);return c end
+local Mods={PERFECT=0.85,ACCEL=3.4,LATENCY=0.04}
+pcall(function()Mods.BlockConfig=require(ReplicatedStorage:WaitForChild("BlockConfig",5))end)
+pcall(function()Mods.WorldGrid=require(ReplicatedStorage:WaitForChild("WorldGrid",5))end)
+for _,name in ipairs({"BlockAction","FishingAction","SurgeryAction","BackpackGet","BackpackSync"})do
+pcall(function()Mods[name]=ReplicatedStorage:WaitForChild(name,5)end)
 end
 pcall(function()
- if Mods.BlockConfig and Mods.BlockConfig.Fishing and Mods.BlockConfig.Fishing.PerfectCast then
-  Mods.PERFECT = Mods.BlockConfig.Fishing.PerfectCast
- end
+if Mods.BlockConfig and Mods.BlockConfig.Fishing and Mods.BlockConfig.Fishing.PerfectCast then
+Mods.PERFECT=Mods.BlockConfig.Fishing.PerfectCast
+end
 end)
-
-local BP = { autoBreak = false, autoPlace = false, slot = 2, width = 2, mode = "TURBO" }
-local bpStats = { broken = 0, placed = 0 }
-local Fish = { autoCast = false, autoReel = true, instantCatch = true, autoRecast = false }
-local fishStats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
-local Surg = { autoSolve = false, autoClose = true, autoWrench = false, delay = 0.75 }
-local surgStats = { success = 0, fail = 0, actions = 0 }
-local WorldCfg = { autoClear = false, autoDirtFarm = false, leaveMargin = true }
-local worldStats = { cleared = 0, dirtPlaced = 0 }
-local Misc = { antiAfk = true, afkCount = 0 }
-
-local Input = { lastScriptMouseClock = 0, mode = nil, vimWorked = false }
-local Shared = {
- bpFrontText = "-", keyMode = "Turbo", activeLayerIsBack = false,
- anchorLocked = false, lockedCx = nil, lockedCy = nil,
- lockedDir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1,
- manualDir = nil, fishToggleRefreshers = {}, surgToggleRefreshers = {}, worldToggleRefreshers = {},
+local BP={autoBreak=false,autoPlace=false,slot=2,width=2,mode="TURBO"}
+local bpStats={broken=0,placed=0}
+local Fish={autoCast=false,autoReel=true,instantCatch=true,autoRecast=false}
+local fishStats={casts=0,perfect=0,caught=0,lost=0}
+local Surg={autoSolve=false,autoClose=true,autoWrench=false,delay=0.75}
+local surgStats={success=0,fail=0,actions=0}
+local WorldCfg={autoClear=false,autoDirtFarm=false,leaveMargin=true}
+local worldStats={cleared=0,dirtPlaced=0}
+local Misc={antiAfk=true,afkCount=0}
+local Input={lastScriptMouseClock=0,mode=nil,vimWorked=false}
+local Shared={
+bpFrontText="-",keyMode="Turbo",activeLayerIsBack=false,
+anchorLocked=false,lockedCx=nil,lockedCy=nil,
+lockedDir=(LocalPlayer:GetAttribute("Facing2DLocal")==-1)and -1 or 1,
+manualDir=nil,fishToggleRefreshers={},surgToggleRefreshers={},worldToggleRefreshers={},
 }
-
-------------------------------------------------------------
--- 1. Input Virtual
-------------------------------------------------------------
 do
- local VIM
- pcall(function() VIM = game:GetService("VirtualInputManager") end)
-
- function Input.sendKey(down, kc)
-  if not VIM or not kc then return false end
-  return pcall(function() VIM:SendKeyEvent(down, kc, false, game) end)
- end
- function Input.tapKey(kc)
-  if not Input.sendKey(true, kc) then return false end
-  task.wait(0.05)
-  Input.sendKey(false, kc)
-  return true
- end
- function Input.moveMouse(x, y)
-  if VIM and pcall(function() VIM:SendMouseMoveEvent(x, y, game) end) then return true end
-  if mousemoveabs and pcall(mousemoveabs, x, y) then return true end
-  return false
- end
- function Input.screenCenter()
-  local cam = Workspace.CurrentCamera
-  local vs = cam and cam.ViewportSize or Vector2.new(960, 540)
-  return Vector2.new(vs.X / 2, vs.Y / 2)
- end
- function Input.sendMouseRaw(down, x, y, preferExec)
-  Input.lastScriptMouseClock = os.clock()
-  if (not preferExec) and Input.mode ~= "EXEC" and VIM then
-   if pcall(function() VIM:SendMouseButtonEvent(x, y, 0, down, game, 1) end) then
-    Input.vimWorked = true
-    if preferExec ~= nil then Input.mode = "VIM" end
-    if not down and Input.mode == "EXEC" and mouse1release then pcall(mouse1release) end
-    return true
-   end
-  end
-  local fn = down and mouse1press or mouse1release
-  if fn and pcall(fn) then
-   if preferExec ~= nil and not Input.vimWorked then Input.mode = "EXEC" end
-   return true
-  end
-  if not down and VIM then pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, game, 1) end) end
-  return false
- end
- function Input.slotKeyCode(n)
-  local want = Enum.KeyCode.One.Value + (n - 1)
-  for _, kc in ipairs(Enum.KeyCode:GetEnumItems()) do
-   if kc.Value == want then return kc end
-  end
-  return nil
- end
+local VIM
+pcall(function()VIM=game:GetService("VirtualInputManager")end)
+function Input.sendKey(down,kc)
+if not VIM or not kc then return false end
+return pcall(function()VIM:SendKeyEvent(down,kc,false,game)end)
 end
-
-------------------------------------------------------------
--- 2. UI Updaters
-------------------------------------------------------------
+function Input.tapKey(kc)
+if not Input.sendKey(true,kc)then return false end
+task.wait(0.05)
+Input.sendKey(false,kc)
+return true
+end
+function Input.moveMouse(x,y)
+if VIM and pcall(function()VIM:SendMouseMoveEvent(x,y,game)end)then return true end
+if mousemoveabs and pcall(mousemoveabs,x,y)then return true end
+return false
+end
+function Input.screenCenter()
+local cam=Workspace.CurrentCamera
+local vs=cam and cam.ViewportSize or Vector2.new(960,540)
+return Vector2.new(vs.X/2,vs.Y/2)
+end
+function Input.sendMouseRaw(down,x,y,preferExec)
+Input.lastScriptMouseClock=os.clock()
+if(not preferExec)and Input.mode~="EXEC" and VIM then
+if pcall(function()VIM:SendMouseButtonEvent(x,y,0,down,game,1)end)then
+Input.vimWorked=true
+if preferExec~=nil then Input.mode="VIM" end
+if not down and Input.mode=="EXEC" and mouse1release then pcall(mouse1release)end
+return true
+end
+end
+local fn=down and mouse1press or mouse1release
+if fn and pcall(fn)then
+if preferExec~=nil and not Input.vimWorked then Input.mode="EXEC" end
+return true
+end
+if not down and VIM then pcall(function()VIM:SendMouseButtonEvent(x,y,0,false,game,1)end)end
+return false
+end
+function Input.slotKeyCode(n)
+local want=Enum.KeyCode.One.Value+(n - 1)
+for _,kc in ipairs(Enum.KeyCode:GetEnumItems())do
+if kc.Value==want then return kc end
+end
+return nil
+end
+end
 do
- function Shared.bpStatus(t) if Shared.bpStatusLabel then Shared.bpStatusLabel.Text = "Status: " .. t end end
- function Shared.refreshBPInfo()
-  if not Shared.bpInfoLabel then return end
-  local posTxt = (Shared.lockedCx and Shared.lockedCy) and string.format("(%d,%d)", Shared.lockedCx + Shared.lockedDir, Shared.lockedCy) or "(-)"
-  Shared.bpInfoLabel.Text = string.format("Target %s %s/%s: %s | %s",
-   posTxt, Shared.activeLayerIsBack and "Back" or "Front",
-   (Shared.lockedDir == -1) and "Kiri" or "Kanan", Shared.bpFrontText,
-   (BP.mode == "TURBO" and "Turbo") or Shared.keyMode)
- end
- function Shared.refreshDirBtn()
-  local b = Shared.dirBtn
-  if not b then return end
-  local arah = ((Shared.manualDir or Shared.lockedDir) == -1) and "Kiri (<)" or "Kanan (>)"
-  if Shared.anchorLocked then
-   b.Text = arah .. " [Terkunci]"; b.BackgroundColor3 = Color3.fromRGB(38, 110, 74)
-  elseif Shared.manualDir then
-   b.Text = arah .. " [Manual]"; b.BackgroundColor3 = Color3.fromRGB(46, 86, 148)
-  else
-   b.Text = arah .. " [Auto]"; b.BackgroundColor3 = Color3.fromRGB(45, 51, 68)
-  end
- end
- function Shared.updateBPStats()
-  if Shared.bpStatsLabel then Shared.bpStatsLabel.Text = string.format("Pecah: %d   |   Taruh: %d", bpStats.broken, bpStats.placed) end
- end
- function Shared.fishStatus(t) if Shared.fishStatusLabel then Shared.fishStatusLabel.Text = "Status: " .. t end end
- function Shared.updateFishStats()
-  if Shared.fishStatsLabel then Shared.fishStatsLabel.Text = string.format("Perfect: %d/%d  |  Dapat: %d  |  Lepas: %d", fishStats.perfect, fishStats.casts, fishStats.caught, fishStats.lost) end
- end
- function Shared.surgStatus(t) if Shared.surgStatusLabel then Shared.surgStatusLabel.Text = "Status: " .. t end end
- function Shared.surgInfo(t) if Shared.surgInfoLabel then Shared.surgInfoLabel.Text = t end end
- function Shared.updateSurgStats()
-  if Shared.surgStatsLabel then Shared.surgStatsLabel.Text = string.format("Sukses: %d  |  Gagal: %d  |  Aksi: %d", surgStats.success, surgStats.fail, surgStats.actions) end
- end
- function Shared.refreshFishToggles() for _, fn in ipairs(Shared.fishToggleRefreshers) do fn() end end
- function Shared.refreshSurgToggles() for _, fn in ipairs(Shared.surgToggleRefreshers) do fn() end end
- function Shared.refreshWorldToggles() for _, fn in ipairs(Shared.worldToggleRefreshers) do fn() end end
- function Shared.worldStatus(t) if Shared.worldStatusLabel then Shared.worldStatusLabel.Text = "Status: " .. t end end
- function Shared.worldInfo(t) if Shared.worldInfoLabel then Shared.worldInfoLabel.Text = t end end
- function Shared.updateWorldStats()
-  if Shared.worldStatsLabel then Shared.worldStatsLabel.Text = string.format("Hancur: %d  |  Pasang Dirt: %d", worldStats.cleared, worldStats.dirtPlaced) end
- end
- function Shared.refreshTabBadges()
-  if Shared.bpTabBadge then Shared.bpTabBadge.Visible = (BP.autoBreak or BP.autoPlace) end
-  if Shared.fishTabBadge then Shared.fishTabBadge.Visible = (Fish.autoCast or Fish.autoReel or Fish.autoRecast) end
-  if Shared.surgTabBadge then Shared.surgTabBadge.Visible = (Surg.autoSolve or Surg.autoWrench) end
-  if Shared.worldTabBadge then Shared.worldTabBadge.Visible = (WorldCfg.autoClear or WorldCfg.autoDirtFarm) end
- end
+function Shared.bpStatus(t)if Shared.bpStatusLabel then Shared.bpStatusLabel.Text="Status: " .. t end end
+function Shared.refreshBPInfo()
+if not Shared.bpInfoLabel then return end
+local posTxt=(Shared.lockedCx and Shared.lockedCy)and string.format("(%d,%d)",Shared.lockedCx+Shared.lockedDir,Shared.lockedCy)or "(-)"
+Shared.bpInfoLabel.Text=string.format("Target %s %s/%s: %s | %s",
+posTxt,Shared.activeLayerIsBack and "Back" or "Front",
+(Shared.lockedDir==-1)and "Kiri" or "Kanan",Shared.bpFrontText,
+(BP.mode=="TURBO" and "Turbo")or Shared.keyMode)
 end
-
-------------------------------------------------------------
--- 3. ENGINE A: AUTO BREAK & PLACE (v2.5) - FIXED Fish Tank & Special Blocks + SPEED OPTIMIZED
-------------------------------------------------------------
+function Shared.refreshDirBtn()
+local b=Shared.dirBtn
+if not b then return end
+local arah=((Shared.manualDir or Shared.lockedDir)==-1)and "Kiri (<)" or "Kanan (>)"
+if Shared.anchorLocked then
+b.Text=arah .. " [Terkunci]";b.BackgroundColor3=Color3.fromRGB(38,110,74)
+elseif Shared.manualDir then
+b.Text=arah .. " [Manual]";b.BackgroundColor3=Color3.fromRGB(46,86,148)
+else
+b.Text=arah .. " [Auto]";b.BackgroundColor3=Color3.fromRGB(45,51,68)
+end
+end
+function Shared.updateBPStats()
+if Shared.bpStatsLabel then Shared.bpStatsLabel.Text=string.format("Pecah: %d   |   Taruh: %d",bpStats.broken,bpStats.placed)end
+end
+function Shared.fishStatus(t)if Shared.fishStatusLabel then Shared.fishStatusLabel.Text="Status: " .. t end end
+function Shared.updateFishStats()
+if Shared.fishStatsLabel then Shared.fishStatsLabel.Text=string.format("Perfect: %d/%d  |  Dapat: %d  |  Lepas: %d",fishStats.perfect,fishStats.casts,fishStats.caught,fishStats.lost)end
+end
+function Shared.surgStatus(t)if Shared.surgStatusLabel then Shared.surgStatusLabel.Text="Status: " .. t end end
+function Shared.surgInfo(t)if Shared.surgInfoLabel then Shared.surgInfoLabel.Text=t end end
+function Shared.updateSurgStats()
+if Shared.surgStatsLabel then Shared.surgStatsLabel.Text=string.format("Sukses: %d  |  Gagal: %d  |  Aksi: %d",surgStats.success,surgStats.fail,surgStats.actions)end
+end
+function Shared.refreshFishToggles()for _,fn in ipairs(Shared.fishToggleRefreshers)do fn()end end
+function Shared.refreshSurgToggles()for _,fn in ipairs(Shared.surgToggleRefreshers)do fn()end end
+function Shared.refreshWorldToggles()for _,fn in ipairs(Shared.worldToggleRefreshers)do fn()end end
+function Shared.worldStatus(t)if Shared.worldStatusLabel then Shared.worldStatusLabel.Text="Status: " .. t end end
+function Shared.worldInfo(t)if Shared.worldInfoLabel then Shared.worldInfoLabel.Text=t end end
+function Shared.updateWorldStats()
+if Shared.worldStatsLabel then Shared.worldStatsLabel.Text=string.format("Hancur: %d  |  Pasang Dirt: %d",worldStats.cleared,worldStats.dirtPlaced)end
+end
+function Shared.refreshTabBadges()
+if Shared.bpTabBadge then Shared.bpTabBadge.Visible=(BP.autoBreak or BP.autoPlace)end
+if Shared.fishTabBadge then Shared.fishTabBadge.Visible=(Fish.autoCast or Fish.autoReel or Fish.autoRecast)end
+if Shared.surgTabBadge then Shared.surgTabBadge.Visible=(Surg.autoSolve or Surg.autoWrench)end
+if Shared.worldTabBadge then Shared.worldTabBadge.Visible=(WorldCfg.autoClear or WorldCfg.autoDirtFarm)end
+end
+end
 do
- local BC, WG, BA = Mods.BlockConfig, Mods.WorldGrid, Mods.BlockAction
- local slotCache, punching, aimOffset = {}, false, Vector2.new(0, 0)
- local placing, placeCell, placeStart, placePhaseStart, placeX, placeY = false, nil, 0, 0, 0, 0
- local slotChosen, clickBreaking, breakCell, breakClickX, breakClickY = false, false, nil, 0, 0
- local lastHit, lastPlace, autoStage, breakStallStart = 0, 0, 1, 0
- local bpPhase, lastOccs, lastAction = nil, nil, nil
-
- -- ========== SPEED CONFIGURATION (Engine A) ==========
- local BPSpeed = {
-  -- Turbo mode (Direct Remote)
-  turboHitCdMin = 0.04,          -- Min hit cooldown turbo (default 0.06)
-  turboPlaceCd = 0.08,           -- Place cooldown turbo (default 0.125)
-  -- Legit mode (KeyPunch + Click)
-  legitHitCdMin = 0.05,          -- Min hit cooldown legit
-  legitPlaceCd = 0.15,           -- Place cooldown legit
-  -- Click mode
-  clickAimRetryDelay = 0.15,     -- Delay retry aim (default 0.3)
-  -- Auto stage thresholds
-  stage1Timeout = 1.5,           -- Stage 1 -> 2 (default 2.2)
-  stage2Timeout = 1.5,           -- Stage 2 -> 3 (default 2.2)
-  -- Place timeout
-  placeTimeout = 1.2,            -- Place timeout (default 1.8)
-  -- Slot cache
-  slotSwitchDelay = 0.06,        -- Delay switch slot (default 0.08)
-  slotVerifyDelay = 0.15,        -- Verify item in slot (default 0.25)
- }
- -- ===================================================
-
- -- FIX: Daftar blok khusus yang butuh penanganan khusus (Fish Tank, Sign, dll)
- local SpecialBreakBlocks = {
-  FishTank = true, FishTank_1 = true, FishTank_2 = true, FishTank_3 = true,
-  FishTank_4 = true, FishTank_5 = true, FishTank_6 = true, FishTank_7 = true,
-  FishTank_8 = true, FishTank_9 = true, FishTank_10 = true,
-  Sign = true, Sign_1 = true, Sign_2 = true, Sign_3 = true,
-  -- Tambahkan blok khusus lain di sini jika perlu
- }
-
- local function clearSlotCache() table.clear(slotCache) end
- if Mods.BackpackSync then track(Mods.BackpackSync.OnClientEvent:Connect(clearSlotCache)) end
- track(LocalPlayer:GetAttributeChangedSignal("HotbarSlots"):Connect(clearSlotCache))
- track(LocalPlayer:GetAttributeChangedSignal("HotbarItem"):Connect(function()
-  local item = LocalPlayer:GetAttribute("HotbarItem")
-  if LocalPlayer:GetAttribute("HotbarTool") == "Item" and item and BP.slot then
-   -- Jangan menimpa cache slot lain, cukup sinkronkan jika slot aktif berubah
-  end
- end))
-
- local function isAtAnchor()
-  if not (BC and Shared.lockedCx and Shared.lockedCy) then return false end
-  local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-  if not hrp then return false end
-  local cx, cy = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
-  return cx == Shared.lockedCx and cy == Shared.lockedCy
- end
-
- track(RunService.RenderStepped:Connect(function()
-  if not alive then return end
-  if Shared.anchorLocked then
-   if BP.mode ~= "TURBO" and isAtAnchor() and LocalPlayer:GetAttribute("Facing2DLocal") ~= Shared.lockedDir then
-    LocalPlayer:SetAttribute("Facing2DLocal", Shared.lockedDir)
-   end
-  elseif not Shared.manualDir then
-   local cur = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-   if cur ~= Shared.lockedDir then Shared.lockedDir = cur; Shared.refreshDirBtn() end
-  end
- end))
-
- local function lockAnchor()
-  if not BC then return false end
-  local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-  if not hrp then return false end
-  Shared.lockedCx, Shared.lockedCy = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
-  Shared.lockedDir = Shared.manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
-  Shared.anchorLocked = true
-  Shared.refreshDirBtn(); Shared.refreshBPInfo()
-  return true
- end
- local function unlockAnchor()
-  Shared.anchorLocked = false; Shared.lockedCx, Shared.lockedCy = nil, nil
-  Shared.refreshDirBtn(); Shared.refreshBPInfo()
- end
-
- local function ensureTool(want, other)
-  if LocalPlayer:GetAttribute("HotbarTool") == want then return true end
-  Input.tapKey(Input.slotKeyCode(1)); task.wait(0.11)
-  if LocalPlayer:GetAttribute("HotbarTool") == other then
-   Input.tapKey(Input.slotKeyCode(1)); task.wait(0.11)
-  end
-  return LocalPlayer:GetAttribute("HotbarTool") == want
- end
- local function ensureBlockSlot()
-  if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then return true end
-  Input.tapKey(Input.slotKeyCode(BP.slot)); task.wait(BPSpeed.slotSwitchDelay)
-  return LocalPlayer:GetAttribute("HotbarTool") == "Item"
- end
- local function getPlaceItemId()
-  if slotCache[BP.slot] then return slotCache[BP.slot] end
-  Input.tapKey(Input.slotKeyCode(BP.slot))
-  task.wait(BPSpeed.slotSwitchDelay)
-  local t0 = os.clock()
-  while alive and os.clock() - t0 < BPSpeed.slotVerifyDelay do
-   if LocalPlayer:GetAttribute("HotbarTool") == "Item" and LocalPlayer:GetAttribute("HotbarItem") ~= nil then break end
-   task.wait(0.02)
-  end
-  local held = LocalPlayer:GetAttribute("HotbarItem")
-  if LocalPlayer:GetAttribute("HotbarTool") == "Item" and held then slotCache[BP.slot] = held; return held end
-  return nil
- end
-
- local function punchKey()
-  local name = LocalPlayer:GetAttribute("Set_punchKey")
-  local ok, kc = pcall(function() return Enum.KeyCode[typeof(name) == "string" and name or "F"] end)
-  return (ok and kc) or Enum.KeyCode.F
- end
- local function useAttrMode(why)
-  if Shared.keyMode == "ATTR" then return end
-  Input.sendKey(false, punchKey()); Shared.keyMode = "ATTR"; Shared.refreshBPInfo()
-  if punching then LocalPlayer:SetAttribute("KeyPunchHeld", true) end
-  Shared.bpStatus(why)
- end
- local function punchSet(on)
-  if on == punching then return end
-  punching = on
-  if Shared.keyMode == "ATTR" then LocalPlayer:SetAttribute("KeyPunchHeld", on); return end
-  if not Input.sendKey(on, punchKey()) then
-   useAttrMode("Tombol virtual gagal, pakai KeyPunchHeld")
-   LocalPlayer:SetAttribute("KeyPunchHeld", on); return
-  end
-  if on then
-   task.delay(0.45, function()
-    if alive and punching and Shared.keyMode == "VIM" and LocalPlayer:GetAttribute("KeyPunchHeld") ~= true then
-     useAttrMode("Tombol virtual tidak terbaca, pindah ke KeyPunchHeld")
-    end
-   end)
-  end
- end
-
- local function aimAt(gx, gy)
-  local cam = Workspace.CurrentCamera
-  if not (cam and BC) then return false, "modul belum siap" end
-  for _ = 1, 3 do
-   local w = BC.CellToWorld(gx, gy)
-   local v, on = cam:WorldToViewportPoint(Vector3.new(w.X, w.Y, BC.PlaneZ or w.Z))
-   if not on then return false, "tile di luar layar" end
-   local target = Vector2.new(v.X, v.Y) + aimOffset
-   if not Input.moveMouse(target.X, target.Y) then return false, "mouse virtual gagal" end
-   task.wait(0.03)
-   local m = UserInputService:GetMouseLocation()
-   local ray = cam:ViewportPointToRay(m.X, m.Y)
-   if math.abs(ray.Direction.Z) >= 1e-4 then
-    local t = ((BC.PlaneZ or 0) - ray.Origin.Z) / ray.Direction.Z
-    if t >= 0 then
-     local p = ray.Origin + ray.Direction * t
-     local cx, cy = BC.WorldToCell(p.X, p.Y)
-     if cx == gx and cy == gy then return true, target end
-    end
-   end
-   local diff = target - m
-   if diff.Magnitude > 150 then return false, "kursor tidak mengikuti mouse" end
-   aimOffset = diff
-  end
-  return false, "kursor meleset"
- end
-
- local function stopPlacing() if placing then Input.sendMouseRaw(false, placeX, placeY); placing = false; placeCell = nil end end
- local function stopClickBreak() if clickBreaking then Input.sendMouseRaw(false, breakClickX, breakClickY); clickBreaking = false; breakCell = nil end end
- local function bpReleaseAll()
-  punchSet(false); stopPlacing(); stopClickBreak()
-  slotChosen = false; autoStage = 1; breakStallStart = 0; placePhaseStart = 0
-  bpPhase = nil; lastOccs = nil; lastAction = nil
- end
-
- local lastLayerIsBack = Shared.activeLayerIsBack
-
- -- FIX: Fungsi untuk cek apakah blok adalah blok khusus (Fish Tank, Sign, dll)
- local function isSpecialBlock(blockId)
-  if not blockId then return false end
-  return SpecialBreakBlocks[blockId] == true
- end
-
- -- FIX: Fungsi untuk break blok khusus via remote (Fish Tank, Sign dll butuh Hit remote langsung)
- local function breakSpecialBlock(target)
-  if not BA or not target then return false end
-  local fg = WG.get(target.x, target.y, false)
-  local bg = WG.get(target.x, target.y, true)
-  local blockId = fg or bg
-  if blockId and isSpecialBlock(blockId) then
-   local now = os.clock()
-   local hitCdBase = 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005
-   local hitCd = math.max(BPSpeed.turboHitCdMin, hitCdBase)
-   if (now - lastHit) >= hitCd then
-    lastHit = now
-    BA:FireServer("Hit", target.x, target.y)
-    Shared.bpStatus("Break Special: " .. tostring(blockId) .. " @ (" .. target.x .. "," .. target.y .. ")")
-    return true
-   end
-  end
-  return false
- end
-
- local function bpStep()
-  if not BC then Shared.bpStatus("BlockConfig belum siap"); bpReleaseAll(); return end
-  if (not Shared.anchorLocked or not Shared.lockedCx or not Shared.lockedCy) and not lockAnchor() then
-   Shared.bpStatus("Karakter belum siap"); bpReleaseAll(); return
-  end
-
-  if BP.autoPlace then
-   local idHeld = slotCache[BP.slot]
-   if not idHeld then
-    idHeld = getPlaceItemId()
-   end
-   if idHeld and BC.ById and BC.ById[idHeld] then
-    Shared.activeLayerIsBack = (BC.ById[idHeld].Layer == "Back")
-   else
-    local curItem = LocalPlayer:GetAttribute("HotbarItem")
-    if curItem and BC.ById and BC.ById[curItem] then
-     Shared.activeLayerIsBack = (BC.ById[curItem].Layer == "Back")
-    end
-   end
-  end
-
-  local cells = {}
-  for d = 1, BP.width do
-   local gx = Shared.lockedCx + Shared.lockedDir * d
-   if BC.InBounds(gx, Shared.lockedCy) then
-    local fg = WG and WG.get(gx, Shared.lockedCy, false)
-    local def = fg and BC.ById and BC.ById[fg]
-    -- FIX: Jangan break di Bedrock atau Lock, TAPI Fish Tank/Sign dll tetap masuk target
-    if fg == "Bedrock" or (def and def.Lock and not isSpecialBlock(fg)) then break end
-    table.insert(cells, { x = gx, y = Shared.lockedCy })
-   end
-  end
-  if #cells == 0 then Shared.bpStatus("Terhalang batas / Lock"); bpReleaseAll(); return end
-
-  local occs, texts, anyOcc, allOcc = {}, {}, false, true
-  local breakOnly = BP.autoBreak and not BP.autoPlace
-  local detectedBackInBreak = false
-  for i, c in ipairs(cells) do
-   if not WG then Shared.bpStatus("WorldGrid tidak ada"); bpReleaseAll(); return end
-   if breakOnly then
-    local okF, vF = pcall(WG.get, c.x, c.y, false)
-    local okB, vB = pcall(WG.get, c.x, c.y, true)
-    if not okF and not okB then Shared.bpStatus("WorldGrid error"); bpReleaseAll(); return end
-    local v = vF or vB
-    if (not vF) and vB then detectedBackInBreak = true end
-    occs[i] = v and true or false
-    if occs[i] then anyOcc = true else allOcc = false end
-    texts[i] = v and tostring(v) or "kosong"
-   else
-    local ok, v = pcall(WG.get, c.x, c.y, Shared.activeLayerIsBack)
-    if not ok then Shared.bpStatus("WorldGrid error"); bpReleaseAll(); return end
-    occs[i] = v and true or false
-    if occs[i] then anyOcc = true else allOcc = false end
-    texts[i] = v and tostring(v) or "kosong"
-   end
-  end
-  if breakOnly then Shared.activeLayerIsBack = detectedBackInBreak end
-  if Shared.activeLayerIsBack ~= lastLayerIsBack then
-   lastLayerIsBack = Shared.activeLayerIsBack
-   lastOccs = nil
-  end
-  Shared.bpFrontText = table.concat(texts, ", "); Shared.refreshBPInfo()
-
-  local broke = false
-  if lastOccs then
-   for i = 1, #occs do
-    if lastOccs[i] ~= nil and lastOccs[i] ~= occs[i] then
-     if lastOccs[i] == true and lastAction == "break" then bpStats.broken += 1; broke = true; Shared.updateBPStats()
-     elseif lastOccs[i] == false and lastAction == "place" then bpStats.placed += 1; Shared.updateBPStats() end
-    end
-   end
-  end
-  if broke then breakStallStart = os.clock() end
-
-  local movedAway = not isAtAnchor()
-  local mode = (movedAway and "TURBO") or BP.mode
-  if BP.autoBreak and not BP.autoPlace then bpPhase = "break"
-  elseif BP.autoPlace and not BP.autoBreak then bpPhase = "place"
-  elseif bpPhase == nil then bpPhase = anyOcc and "break" or "place"
-  elseif bpPhase == "break" and not anyOcc then bpPhase = "place"; placePhaseStart = os.clock()
-  elseif bpPhase == "place" and allOcc then bpPhase = "break"; breakStallStart = os.clock()
-  elseif bpPhase == "place" and anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > (mode == "TURBO" and 0.8 or 2.0) then
-   bpPhase = "break"; breakStallStart = os.clock()
-  elseif bpPhase == "place" and not anyOcc and placePhaseStart > 0 and (os.clock() - placePhaseStart) > 0.9 then
-   slotCache[BP.slot] = nil; placePhaseStart = os.clock()
-  end
-
-  local now = os.clock()
-  -- SPEED: Hit cooldown berdasarkan mode
-  local hitCdBase = 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005
-  local hitCd = (mode == "TURBO") and math.max(BPSpeed.turboHitCdMin, hitCdBase) or math.max(BPSpeed.legitHitCdMin, hitCdBase)
-  local placeCd = (mode == "TURBO") and BPSpeed.turboPlaceCd or BPSpeed.legitPlaceCd
-
-  if bpPhase == "break" then
-   stopPlacing(); slotChosen = false; placePhaseStart = 0
-   if anyOcc then
-    if breakStallStart == 0 then breakStallStart = now end
-    local target
-    for i, c in ipairs(cells) do if occs[i] then target = c; break end end
-    lastAction = "break"
-
-    -- FIX: Cek apakah target adalah blok khusus (Fish Tank, Sign dll)
-    local targetBlockId = nil
-    if target then
-     local fg = WG.get(target.x, target.y, false)
-     local bg = WG.get(target.x, target.y, true)
-     targetBlockId = fg or bg
-    end
-    local isSpecial = targetBlockId and isSpecialBlock(targetBlockId)
-
-    if mode == "TURBO" then
-     punchSet(false); stopClickBreak()
-     if not BA then Shared.bpStatus("BlockAction tidak ada"); return end
-     if target and (now - lastHit) >= hitCd then
-      -- FIX: Untuk blok khusus, selalu coba remote Hit langsung
-      if isSpecial then
-       breakSpecialBlock(target)
-      else
-       lastHit = now; BA:FireServer("Hit", target.x, target.y)
-       Shared.bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ") .. Shared.bpFrontText)
-      end
-     end
-    elseif mode == "CLICK" then
-     punchSet(false); ensureTool("Punch", "Wrench")
-     if target then
-      if clickBreaking and breakCell and (breakCell.x ~= target.x or breakCell.y ~= target.y) then stopClickBreak(); return end
-      if not clickBreaking then
-       local ok, info = aimAt(target.x, target.y)
-       if not ok then Shared.bpStatus("Pecah: " .. tostring(info)); task.wait(BPSpeed.clickAimRetryDelay); return end
-       breakClickX, breakClickY = info.X, info.Y
-       Input.sendMouseRaw(true, breakClickX, breakClickY); clickBreaking = true; breakCell = target
-      end
-     end
-    else
-     local stalled = now - breakStallStart
-     if autoStage == 1 and stalled > BPSpeed.stage1Timeout then autoStage = 2; breakStallStart = now
-     elseif autoStage == 2 and stalled > BPSpeed.stage2Timeout then autoStage = 3; breakStallStart = now end
-     if autoStage == 3 then
-      punchSet(false); stopClickBreak()
-      if target and BA and (now - lastHit) >= hitCd then
-       lastHit = now; BA:FireServer("Hit", target.x, target.y); Shared.bpStatus("Direct Hit: " .. Shared.bpFrontText)
-      end
-     elseif autoStage == 2 then
-      punchSet(false); ensureTool("Punch", "Wrench")
-      if target and not clickBreaking then
-       local ok, info = aimAt(target.x, target.y)
-       if ok then breakClickX, breakClickY = info.X, info.Y; Input.sendMouseRaw(true, breakClickX, breakClickY); clickBreaking = true; breakCell = target end
-      end
-     else
-      stopClickBreak(); punchSet(true); Shared.bpStatus("KeyPunch: " .. Shared.bpFrontText)
-     end
-    end
-   else
-    punchSet(false); stopClickBreak(); breakStallStart = 0; lastAction = nil
-    Shared.bpStatus("Semua tile target kosong, menunggu...")
-   end
-  else
-   punchSet(false); stopClickBreak(); breakStallStart = 0
-   if placePhaseStart == 0 then placePhaseStart = now end
-   local target
-   for i = #cells, 1, -1 do if not occs[i] then target = cells[i]; break end end
-   if target then
-    lastAction = "place"
-    if mode == "TURBO" then
-     if not BA then Shared.bpStatus("BlockAction tidak ada"); return end
-     local itemId = getPlaceItemId()
-     if not itemId then Shared.bpStatus("Slot " .. BP.slot .. " kosong / habis"); task.wait(0.25); return end
-     local def = BC.ById and BC.ById[itemId]
-     if def and def.Usable and not def.SprayHours and not def.Bait then Shared.bpStatus("Item slot " .. BP.slot .. " bukan blok"); task.wait(0.25); return end
-     if (now - lastPlace) >= placeCd then
-      lastPlace = now; BA:FireServer("Place", target.x, target.y, itemId)
-      Shared.bpStatus((movedAway and "Jarak Jauh Place: " or "Turbo Place: ") .. tostring(itemId))
-     end
-    else
-     if not slotChosen then ensureBlockSlot(); slotChosen = true; return end
-     if placing and placeCell and (placeCell.x ~= target.x or placeCell.y ~= target.y) then stopPlacing(); return end
-     if not placing then
-      local ok, info = aimAt(target.x, target.y)
-      if not ok then Shared.bpStatus("Taruh: " .. tostring(info)); task.wait(0.25); return end
-      placeX, placeY = info.X, info.Y; Input.sendMouseRaw(true, placeX, placeY)
-      placing = true; placeCell = target; placeStart = now; Shared.bpStatus("Menaruh blok...")
-     elseif now - placeStart > BPSpeed.placeTimeout then
-      stopPlacing(); slotChosen = false; Shared.bpStatus("Taruh timeout"); task.wait(0.15)
-     end
-    end
-   else
-    stopPlacing(); lastAction = nil; Shared.bpStatus("Semua tile target terisi")
-   end
-  end
-  lastOccs = occs
- end
-
- task.spawn(function()
-  while alive do
-   if BP.autoBreak or BP.autoPlace then
-    RunService.Heartbeat:Wait()
-    local ok, err = pcall(bpStep)
-    if not ok then bpReleaseAll(); Shared.bpStatus("Error: " .. tostring(err)); task.wait(0.5) end
-   else
-    if Shared.anchorLocked then unlockAnchor() end
-    if punching or placing or clickBreaking or lastOccs ~= nil then bpReleaseAll(); Shared.bpStatus("Dimatikan") end
-    task.wait(0.1)
-   end
-  end
- end)
-
- Shared.ensureWrenchTool = function() return ensureTool("Wrench", "Punch") end
- Shared.aimAt = aimAt
- function Shared.setSlot(n)
-  BP.slot = math.clamp(n, 2, 9); table.clear(slotCache); slotChosen = false
-  if Shared.slotLabel then Shared.slotLabel.Text = tostring(BP.slot) end
- end
- function Shared.setWidth(n)
-  local maxW = (BC and type(BC.ActionRange) == "number") and math.clamp(BC.ActionRange, 1, 2) or 2
-  BP.width = math.clamp(n, 1, maxW); lastOccs = nil; if Shared.widthLabel then Shared.widthLabel.Text = BP.width .. " tile" end
- end
- function Shared.bpOnBreakToggle(on)
-  if on then table.clear(slotCache); autoStage = 1; breakStallStart = 0; lastOccs = nil; if not Shared.anchorLocked then lockAnchor() end
-  elseif not BP.autoPlace then unlockAnchor() end
- end
- function Shared.bpOnPlaceToggle(on)
-  if on then table.clear(slotCache); slotChosen = false; placePhaseStart = 0; lastOccs = nil; if not Shared.anchorLocked then lockAnchor() end
-  elseif not BP.autoBreak then unlockAnchor() end
- end
- function Shared.bpToggleDir()
-  if Shared.anchorLocked then
-   Shared.lockedDir = (Shared.lockedDir == 1) and -1 or 1; Shared.manualDir = Shared.lockedDir; bpReleaseAll()
-  else
-   Shared.manualDir = (Shared.manualDir == nil and 1) or (Shared.manualDir == 1 and -1) or nil
-   Shared.lockedDir = Shared.manualDir or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1)
-  end
-  Shared.refreshDirBtn(); Shared.refreshBPInfo()
- end
- function Shared.bpReLock() lockAnchor(); bpReleaseAll(); Shared.bpStatus("Posisi baru dikunci") end
- function Shared.bpCycleMode()
-  BP.mode = (BP.mode == "TURBO" and "LEGIT") or (BP.mode == "LEGIT" and "CLICK") or "TURBO"
-  autoStage = 1; breakStallStart = 0; punchSet(false); stopPlacing(); stopClickBreak()
- end
- table.insert(CleanupList, function() unlockAnchor(); pcall(bpReleaseAll) end)
+local BC,WG,BA=Mods.BlockConfig,Mods.WorldGrid,Mods.BlockAction
+local slotCache,punching,aimOffset={},false,Vector2.new(0,0)
+local placing,placeCell,placeStart,placePhaseStart,placeX,placeY=false,nil,0,0,0,0
+local slotChosen,clickBreaking,breakCell,breakClickX,breakClickY=false,false,nil,0,0
+local lastHit,lastPlace,autoStage,breakStallStart=0,0,1,0
+local bpPhase,lastOccs,lastAction=nil,nil,nil
+local BPSpeed={
+turboHitCdMin=0.04,
+turboPlaceCd=0.08,
+legitHitCdMin=0.05,
+legitPlaceCd=0.15,
+clickAimRetryDelay=0.15,
+stage1Timeout=1.5,
+stage2Timeout=1.5,
+placeTimeout=1.2,
+slotSwitchDelay=0.06,
+slotVerifyDelay=0.15,
+}
+local SpecialBreakBlocks={
+FishTank=true,FishTank_1=true,FishTank_2=true,FishTank_3=true,
+FishTank_4=true,FishTank_5=true,FishTank_6=true,FishTank_7=true,
+FishTank_8=true,FishTank_9=true,FishTank_10=true,
+Sign=true,Sign_1=true,Sign_2=true,Sign_3=true,
+}
+local function clearSlotCache()table.clear(slotCache)end
+if Mods.BackpackSync then track(Mods.BackpackSync.OnClientEvent:Connect(clearSlotCache))end
+track(LocalPlayer:GetAttributeChangedSignal("HotbarSlots"):Connect(clearSlotCache))
+track(LocalPlayer:GetAttributeChangedSignal("HotbarItem"):Connect(function()
+local item=LocalPlayer:GetAttribute("HotbarItem")
+if LocalPlayer:GetAttribute("HotbarTool")=="Item" and item and BP.slot then
 end
-
-------------------------------------------------------------
--- 4. ENGINE B: AUTO FISH (v2.9 + SILENT INSTANT LAND) - SPEED OPTIMIZED
-------------------------------------------------------------
+end))
+local function isAtAnchor()
+if not(BC and Shared.lockedCx and Shared.lockedCy)then return false end
+local hrp=LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+if not hrp then return false end
+local cx,cy=BC.WorldToCell(hrp.Position.X,hrp.Position.Y)
+return cx==Shared.lockedCx and cy==Shared.lockedCy
+end
+track(RunService.RenderStepped:Connect(function()
+if not alive then return end
+if Shared.anchorLocked then
+if BP.mode~="TURBO" and isAtAnchor()and LocalPlayer:GetAttribute("Facing2DLocal")~=Shared.lockedDir then
+LocalPlayer:SetAttribute("Facing2DLocal",Shared.lockedDir)
+end
+elseif not Shared.manualDir then
+local cur=(LocalPlayer:GetAttribute("Facing2DLocal")==-1)and -1 or 1
+if cur~=Shared.lockedDir then Shared.lockedDir=cur;Shared.refreshDirBtn()end
+end
+end))
+local function lockAnchor()
+if not BC then return false end
+local hrp=LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+if not hrp then return false end
+Shared.lockedCx,Shared.lockedCy=BC.WorldToCell(hrp.Position.X,hrp.Position.Y)
+Shared.lockedDir=Shared.manualDir or((LocalPlayer:GetAttribute("Facing2DLocal")==-1)and -1 or 1)
+Shared.anchorLocked=true
+Shared.refreshDirBtn();Shared.refreshBPInfo()
+return true
+end
+local function unlockAnchor()
+Shared.anchorLocked=false;Shared.lockedCx,Shared.lockedCy=nil,nil
+Shared.refreshDirBtn();Shared.refreshBPInfo()
+end
+local function ensureTool(want,other)
+if LocalPlayer:GetAttribute("HotbarTool")==want then return true end
+Input.tapKey(Input.slotKeyCode(1));task.wait(0.11)
+if LocalPlayer:GetAttribute("HotbarTool")==other then
+Input.tapKey(Input.slotKeyCode(1));task.wait(0.11)
+end
+return LocalPlayer:GetAttribute("HotbarTool")==want
+end
+local function ensureBlockSlot()
+if LocalPlayer:GetAttribute("HotbarTool")=="Item" and LocalPlayer:GetAttribute("HotbarItem")~=nil then return true end
+Input.tapKey(Input.slotKeyCode(BP.slot));task.wait(BPSpeed.slotSwitchDelay)
+return LocalPlayer:GetAttribute("HotbarTool")=="Item"
+end
+local function getPlaceItemId()
+if slotCache[BP.slot]then return slotCache[BP.slot]end
+Input.tapKey(Input.slotKeyCode(BP.slot))
+task.wait(BPSpeed.slotSwitchDelay)
+local t0=os.clock()
+while alive and os.clock()- t0<BPSpeed.slotVerifyDelay do
+if LocalPlayer:GetAttribute("HotbarTool")=="Item" and LocalPlayer:GetAttribute("HotbarItem")~=nil then break end
+task.wait(0.02)
+end
+local held=LocalPlayer:GetAttribute("HotbarItem")
+if LocalPlayer:GetAttribute("HotbarTool")=="Item" and held then slotCache[BP.slot]=held;return held end
+return nil
+end
+local function punchKey()
+local name=LocalPlayer:GetAttribute("Set_punchKey")
+local ok,kc=pcall(function()return Enum.KeyCode[typeof(name)=="string" and name or "F"]end)
+return(ok and kc)or Enum.KeyCode.F
+end
+local function useAttrMode(why)
+if Shared.keyMode=="ATTR" then return end
+Input.sendKey(false,punchKey());Shared.keyMode="ATTR";Shared.refreshBPInfo()
+if punching then LocalPlayer:SetAttribute("KeyPunchHeld",true)end
+Shared.bpStatus(why)
+end
+local function punchSet(on)
+if on==punching then return end
+punching=on
+if Shared.keyMode=="ATTR" then LocalPlayer:SetAttribute("KeyPunchHeld",on);return end
+if not Input.sendKey(on,punchKey())then
+useAttrMode("Tombol virtual gagal, pakai KeyPunchHeld")
+LocalPlayer:SetAttribute("KeyPunchHeld",on);return
+end
+if on then
+task.delay(0.45,function()
+if alive and punching and Shared.keyMode=="VIM" and LocalPlayer:GetAttribute("KeyPunchHeld")~=true then
+useAttrMode("Tombol virtual tidak terbaca, pindah ke KeyPunchHeld")
+end
+end)
+end
+end
+local function aimAt(gx,gy)
+local cam=Workspace.CurrentCamera
+if not(cam and BC)then return false,"modul belum siap" end
+for _=1,3 do
+local w=BC.CellToWorld(gx,gy)
+local v,on=cam:WorldToViewportPoint(Vector3.new(w.X,w.Y,BC.PlaneZ or w.Z))
+if not on then return false,"tile di luar layar" end
+local target=Vector2.new(v.X,v.Y)+aimOffset
+if not Input.moveMouse(target.X,target.Y)then return false,"mouse virtual gagal" end
+task.wait(0.03)
+local m=UserInputService:GetMouseLocation()
+local ray=cam:ViewportPointToRay(m.X,m.Y)
+if math.abs(ray.Direction.Z)>=1e-4 then
+local t=((BC.PlaneZ or 0)- ray.Origin.Z)/ray.Direction.Z
+if t>=0 then
+local p=ray.Origin+ray.Direction*t
+local cx,cy=BC.WorldToCell(p.X,p.Y)
+if cx==gx and cy==gy then return true,target end
+end
+end
+local diff=target - m
+if diff.Magnitude>150 then return false,"kursor tidak mengikuti mouse" end
+aimOffset=diff
+end
+return false,"kursor meleset"
+end
+local function stopPlacing()if placing then Input.sendMouseRaw(false,placeX,placeY);placing=false;placeCell=nil end end
+local function stopClickBreak()if clickBreaking then Input.sendMouseRaw(false,breakClickX,breakClickY);clickBreaking=false;breakCell=nil end end
+local function bpReleaseAll()
+punchSet(false);stopPlacing();stopClickBreak()
+slotChosen=false;autoStage=1;breakStallStart=0;placePhaseStart=0
+bpPhase=nil;lastOccs=nil;lastAction=nil
+end
+local lastLayerIsBack=Shared.activeLayerIsBack
+local function isSpecialBlock(blockId)
+if not blockId then return false end
+return SpecialBreakBlocks[blockId]==true
+end
+local function breakSpecialBlock(target)
+if not BA or not target then return false end
+local fg=WG.get(target.x,target.y,false)
+local bg=WG.get(target.x,target.y,true)
+local blockId=fg or bg
+if blockId and isSpecialBlock(blockId)then
+local now=os.clock()
+local hitCdBase=0.20*(tonumber(LocalPlayer:GetAttribute("MaladyPunch"))or 1)*(tonumber(LocalPlayer:GetAttribute("BuffPunch"))or 1)+0.005
+local hitCd=math.max(BPSpeed.turboHitCdMin,hitCdBase)
+if(now - lastHit)>=hitCd then
+lastHit=now
+BA:FireServer("Hit",target.x,target.y)
+Shared.bpStatus("Break Special: " .. tostring(blockId).. " @ (" .. target.x .. "," .. target.y .. ")")
+return true
+end
+end
+return false
+end
+local function bpStep()
+if not BC then Shared.bpStatus("BlockConfig belum siap");bpReleaseAll();return end
+if(not Shared.anchorLocked or not Shared.lockedCx or not Shared.lockedCy)and not lockAnchor()then
+Shared.bpStatus("Karakter belum siap");bpReleaseAll();return
+end
+if BP.autoPlace then
+local idHeld=slotCache[BP.slot]
+if not idHeld then
+idHeld=getPlaceItemId()
+end
+if idHeld and BC.ById and BC.ById[idHeld]then
+Shared.activeLayerIsBack=(BC.ById[idHeld].Layer=="Back")
+else
+local curItem=LocalPlayer:GetAttribute("HotbarItem")
+if curItem and BC.ById and BC.ById[curItem]then
+Shared.activeLayerIsBack=(BC.ById[curItem].Layer=="Back")
+end
+end
+end
+local cells={}
+for d=1,BP.width do
+local gx=Shared.lockedCx+Shared.lockedDir*d
+if BC.InBounds(gx,Shared.lockedCy)then
+local fg=WG and WG.get(gx,Shared.lockedCy,false)
+local def=fg and BC.ById and BC.ById[fg]
+if fg=="Bedrock" or(def and def.Lock and not isSpecialBlock(fg))then break end
+table.insert(cells,{x=gx,y=Shared.lockedCy})
+end
+end
+if #cells==0 then Shared.bpStatus("Terhalang batas / Lock");bpReleaseAll();return end
+local occs,texts,anyOcc,allOcc={},{},false,true
+local breakOnly=BP.autoBreak and not BP.autoPlace
+local detectedBackInBreak=false
+for i,c in ipairs(cells)do
+if not WG then Shared.bpStatus("WorldGrid tidak ada");bpReleaseAll();return end
+if breakOnly then
+local okF,vF=pcall(WG.get,c.x,c.y,false)
+local okB,vB=pcall(WG.get,c.x,c.y,true)
+if not okF and not okB then Shared.bpStatus("WorldGrid error");bpReleaseAll();return end
+local v=vF or vB
+if(not vF)and vB then detectedBackInBreak=true end
+occs[i]=v and true or false
+if occs[i]then anyOcc=true else allOcc=false end
+texts[i]=v and tostring(v)or "kosong"
+else
+local ok,v=pcall(WG.get,c.x,c.y,Shared.activeLayerIsBack)
+if not ok then Shared.bpStatus("WorldGrid error");bpReleaseAll();return end
+occs[i]=v and true or false
+if occs[i]then anyOcc=true else allOcc=false end
+texts[i]=v and tostring(v)or "kosong"
+end
+end
+if breakOnly then Shared.activeLayerIsBack=detectedBackInBreak end
+if Shared.activeLayerIsBack~=lastLayerIsBack then
+lastLayerIsBack=Shared.activeLayerIsBack
+lastOccs=nil
+end
+Shared.bpFrontText=table.concat(texts,", ");Shared.refreshBPInfo()
+local broke=false
+if lastOccs then
+for i=1,#occs do
+if lastOccs[i]~=nil and lastOccs[i]~=occs[i]then
+if lastOccs[i]==true and lastAction=="break" then bpStats.broken+=1;broke=true;Shared.updateBPStats()
+elseif lastOccs[i]==false and lastAction=="place" then bpStats.placed+=1;Shared.updateBPStats()end
+end
+end
+end
+if broke then breakStallStart=os.clock()end
+local movedAway=not isAtAnchor()
+local mode=(movedAway and "TURBO")or BP.mode
+if BP.autoBreak and not BP.autoPlace then bpPhase="break"
+elseif BP.autoPlace and not BP.autoBreak then bpPhase="place"
+elseif bpPhase==nil then bpPhase=anyOcc and "break" or "place"
+elseif bpPhase=="break" and not anyOcc then bpPhase="place";placePhaseStart=os.clock()
+elseif bpPhase=="place" and allOcc then bpPhase="break";breakStallStart=os.clock()
+elseif bpPhase=="place" and anyOcc and placePhaseStart>0 and(os.clock()- placePhaseStart)>(mode=="TURBO" and 0.8 or 2.0)then
+bpPhase="break";breakStallStart=os.clock()
+elseif bpPhase=="place" and not anyOcc and placePhaseStart>0 and(os.clock()- placePhaseStart)>0.9 then
+slotCache[BP.slot]=nil;placePhaseStart=os.clock()
+end
+local now=os.clock()
+local hitCdBase=0.20*(tonumber(LocalPlayer:GetAttribute("MaladyPunch"))or 1)*(tonumber(LocalPlayer:GetAttribute("BuffPunch"))or 1)+0.005
+local hitCd=(mode=="TURBO")and math.max(BPSpeed.turboHitCdMin,hitCdBase)or math.max(BPSpeed.legitHitCdMin,hitCdBase)
+local placeCd=(mode=="TURBO")and BPSpeed.turboPlaceCd or BPSpeed.legitPlaceCd
+if bpPhase=="break" then
+stopPlacing();slotChosen=false;placePhaseStart=0
+if anyOcc then
+if breakStallStart==0 then breakStallStart=now end
+local target
+for i,c in ipairs(cells)do if occs[i]then target=c;break end end
+lastAction="break"
+local targetBlockId=nil
+if target then
+local fg=WG.get(target.x,target.y,false)
+local bg=WG.get(target.x,target.y,true)
+targetBlockId=fg or bg
+end
+local isSpecial=targetBlockId and isSpecialBlock(targetBlockId)
+if mode=="TURBO" then
+punchSet(false);stopClickBreak()
+if not BA then Shared.bpStatus("BlockAction tidak ada");return end
+if target and(now - lastHit)>=hitCd then
+if isSpecial then
+breakSpecialBlock(target)
+else
+lastHit=now;BA:FireServer("Hit",target.x,target.y)
+Shared.bpStatus((movedAway and "Jarak Jauh Break: " or "Turbo Break: ").. Shared.bpFrontText)
+end
+end
+elseif mode=="CLICK" then
+punchSet(false);ensureTool("Punch","Wrench")
+if target then
+if clickBreaking and breakCell and(breakCell.x~=target.x or breakCell.y~=target.y)then stopClickBreak();return end
+if not clickBreaking then
+local ok,info=aimAt(target.x,target.y)
+if not ok then Shared.bpStatus("Pecah: " .. tostring(info));task.wait(BPSpeed.clickAimRetryDelay);return end
+breakClickX,breakClickY=info.X,info.Y
+Input.sendMouseRaw(true,breakClickX,breakClickY);clickBreaking=true;breakCell=target
+end
+end
+else
+local stalled=now - breakStallStart
+if autoStage==1 and stalled>BPSpeed.stage1Timeout then autoStage=2;breakStallStart=now
+elseif autoStage==2 and stalled>BPSpeed.stage2Timeout then autoStage=3;breakStallStart=now end
+if autoStage==3 then
+punchSet(false);stopClickBreak()
+if target and BA and(now - lastHit)>=hitCd then
+lastHit=now;BA:FireServer("Hit",target.x,target.y);Shared.bpStatus("Direct Hit: " .. Shared.bpFrontText)
+end
+elseif autoStage==2 then
+punchSet(false);ensureTool("Punch","Wrench")
+if target and not clickBreaking then
+local ok,info=aimAt(target.x,target.y)
+if ok then breakClickX,breakClickY=info.X,info.Y;Input.sendMouseRaw(true,breakClickX,breakClickY);clickBreaking=true;breakCell=target end
+end
+else
+stopClickBreak();punchSet(true);Shared.bpStatus("KeyPunch: " .. Shared.bpFrontText)
+end
+end
+else
+punchSet(false);stopClickBreak();breakStallStart=0;lastAction=nil
+Shared.bpStatus("Semua tile target kosong, menunggu...")
+end
+else
+punchSet(false);stopClickBreak();breakStallStart=0
+if placePhaseStart==0 then placePhaseStart=now end
+local target
+for i=#cells,1,-1 do if not occs[i]then target=cells[i];break end end
+if target then
+lastAction="place"
+if mode=="TURBO" then
+if not BA then Shared.bpStatus("BlockAction tidak ada");return end
+local itemId=getPlaceItemId()
+if not itemId then Shared.bpStatus("Slot " .. BP.slot .. " kosong / habis");task.wait(0.25);return end
+local def=BC.ById and BC.ById[itemId]
+if def and def.Usable and not def.SprayHours and not def.Bait then Shared.bpStatus("Item slot " .. BP.slot .. " bukan blok");task.wait(0.25);return end
+if(now - lastPlace)>=placeCd then
+lastPlace=now;BA:FireServer("Place",target.x,target.y,itemId)
+Shared.bpStatus((movedAway and "Jarak Jauh Place: " or "Turbo Place: ").. tostring(itemId))
+end
+else
+if not slotChosen then ensureBlockSlot();slotChosen=true;return end
+if placing and placeCell and(placeCell.x~=target.x or placeCell.y~=target.y)then stopPlacing();return end
+if not placing then
+local ok,info=aimAt(target.x,target.y)
+if not ok then Shared.bpStatus("Taruh: " .. tostring(info));task.wait(0.25);return end
+placeX,placeY=info.X,info.Y;Input.sendMouseRaw(true,placeX,placeY)
+placing=true;placeCell=target;placeStart=now;Shared.bpStatus("Menaruh blok...")
+elseif now - placeStart>BPSpeed.placeTimeout then
+stopPlacing();slotChosen=false;Shared.bpStatus("Taruh timeout");task.wait(0.15)
+end
+end
+else
+stopPlacing();lastAction=nil;Shared.bpStatus("Semua tile target terisi")
+end
+end
+lastOccs=occs
+end
+task.spawn(function()
+while alive do
+if BP.autoBreak or BP.autoPlace then
+RunService.Heartbeat:Wait()
+local ok,err=pcall(bpStep)
+if not ok then bpReleaseAll();Shared.bpStatus("Error: " .. tostring(err));task.wait(0.5)end
+else
+if Shared.anchorLocked then unlockAnchor()end
+if punching or placing or clickBreaking or lastOccs~=nil then bpReleaseAll();Shared.bpStatus("Dimatikan")end
+task.wait(0.1)
+end
+end
+end)
+Shared.ensurePunchTool=function()return ensureTool("Punch","Wrench")end
+Shared.ensureWrenchTool=function()return ensureTool("Wrench","Punch")end
+Shared.aimAt=aimAt
+function Shared.setSlot(n)
+BP.slot=math.clamp(n,2,9);table.clear(slotCache);slotChosen=false
+if Shared.slotLabel then Shared.slotLabel.Text=tostring(BP.slot)end
+end
+function Shared.setWidth(n)
+local maxW=(BC and type(BC.ActionRange)=="number")and math.clamp(BC.ActionRange,1,2)or 2
+BP.width=math.clamp(n,1,maxW);lastOccs=nil;if Shared.widthLabel then Shared.widthLabel.Text=BP.width .. " tile" end
+end
+function Shared.bpOnBreakToggle(on)
+if on then table.clear(slotCache);autoStage=1;breakStallStart=0;lastOccs=nil;if not Shared.anchorLocked then lockAnchor()end
+elseif not BP.autoPlace then unlockAnchor()end
+end
+function Shared.bpOnPlaceToggle(on)
+if on then table.clear(slotCache);slotChosen=false;placePhaseStart=0;lastOccs=nil;if not Shared.anchorLocked then lockAnchor()end
+elseif not BP.autoBreak then unlockAnchor()end
+end
+function Shared.bpToggleDir()
+if Shared.anchorLocked then
+Shared.lockedDir=(Shared.lockedDir==1)and -1 or 1;Shared.manualDir=Shared.lockedDir;bpReleaseAll()
+else
+Shared.manualDir=(Shared.manualDir==nil and 1)or(Shared.manualDir==1 and -1)or nil
+Shared.lockedDir=Shared.manualDir or((LocalPlayer:GetAttribute("Facing2DLocal")==-1)and -1 or 1)
+end
+Shared.refreshDirBtn();Shared.refreshBPInfo()
+end
+function Shared.bpReLock()lockAnchor();bpReleaseAll();Shared.bpStatus("Posisi baru dikunci")end
+function Shared.bpCycleMode()
+BP.mode=(BP.mode=="TURBO" and "LEGIT")or(BP.mode=="LEGIT" and "CLICK")or "TURBO"
+autoStage=1;breakStallStart=0;punchSet(false);stopPlacing();stopClickBreak()
+end
+table.insert(CleanupList,function()unlockAnchor();pcall(bpReleaseAll)end)
+end
 do
- local FA, PERFECT, ACCEL, LATENCY = Mods.FishingAction, Mods.PERFECT, Mods.ACCEL, Mods.LATENCY
-
- -- ========== SPEED CONFIGURATION (Engine B - Auto Fish) ==========
- local FishSpeed = {
-  castPressDelay = 0.01,         -- Delay sebelum press (instantCatch mode, default 0.02)
-  castChargeTimeout = 0.45,      -- Timeout waiting for charge (default 0.55)
-  perfectLeadFactor = 1.05,      -- Faktor lead time perfect cast (default 1.1)
-  instantLandDelay = 0.3,        -- Delay sebelum instant land (default 0.4)
-  instantLandInterval = 0.1,     -- Interval coba instant land (default 0.15)
-  recastDelayMin = 0.03,         -- Min delay auto recast (default 0.05)
-  recastDelayMax = 1.0,          -- Max delay auto recast (default 1.4)
-  minigameSuppressTime = 0.8,    -- Waktu suppress minigame (default 1.2)
-  failRecastDelay = 0.3,         -- Delay recast setelah fail (default 0.5)
- }
- -- ===============================================================
-
- local fishDown, fishHeldPos = false, nil
- local lastClickPos, lastClickTime, recastPos = nil, 0, nil
- local castJob, castFill, avgDt, lastPerfectTime, failCount, awaitingCastSince = nil, nil, 1 / 60, 0, 0, nil
- local refs, reelHolding, lastX, vEst, fightStartClock = nil, false, nil, 0, 0
- local instantLandedThisFight, lastInstantLandAttempt, lastProgScale, suppressMinigameUntil = false, 0, 0.3, 0
- local fightSeen, prevState, lastCycleEnd, pendingRecastAt, pendingSince = false, LocalPlayer:GetAttribute("FishState"), 0, nil, 0
-
- local function fishDownFn(pos)
-  fishHeldPos = pos or Input.screenCenter()
-  if Input.sendMouseRaw(true, fishHeldPos.X, fishHeldPos.Y, false) then fishDown = true; return true end
-  return false
- end
- local function fishUpFn()
-  local p = fishHeldPos or Input.screenCenter()
-  Input.sendMouseRaw(false, p.X, p.Y, false)
-  if mouse1release and (Input.mode == "EXEC" or not Input.vimWorked) then pcall(mouse1release) end
-  fishDown = false
- end
-
- track(UserInputService.InputBegan:Connect(function(inp, gp)
-  if not gp and inp.UserInputType == Enum.UserInputType.MouseButton1 and (os.clock() - Input.lastScriptMouseClock >= 0.35) then
-   lastClickPos = UserInputService:GetMouseLocation(); lastClickTime = os.clock()
-  end
- end))
- track(UserInputService.InputEnded:Connect(function(inp)
-  if inp.UserInputType == Enum.UserInputType.MouseButton1 and (os.clock() - Input.lastScriptMouseClock >= 0.15) then
-   if castJob and not castJob.sawCharge and not castJob.sawPower then
-    castJob = nil
-    if fishDown then fishUpFn() end
-   end
-  end
- end))
-
- local function findCastFill()
-  local pg = LocalPlayer:FindFirstChild("PlayerGui")
-  local bb = pg and pg:FindFirstChild("CastMeter")
-  if not bb then return nil end
-  for _, d in ipairs(bb:GetDescendants()) do
-   if d:IsA("Frame") and d.AnchorPoint.X == 0 and d.AnchorPoint.Y == 1 then return d end
-  end
-  return nil
- end
-
- local function startCastJob()
-  if castJob then return end
-  local now = os.clock()
-  local holding = fishDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-  castJob = {
-   start = now, pressed = holding, pressAt = now + (Fish.instantCatch and 0.02 or (0.15 + math.random() * 0.2)),
-   pressTime = holding and now or nil, prev = 0, lastP = 0, sawPower = false, sawCharge = false, chargeStart = nil, tries = 0,
-  }
-  Shared.fishStatus(holding and "Lempar: menunggu puncak..." or "Lempar: bersiap klik...")
- end
-
- track(RunService.RenderStepped:Connect(function(dt)
-  if not alive then return end
-  avgDt = avgDt + (math.min(dt, 0.1) - avgDt) * 0.1
-  local job = castJob
-  if not job then return end
-  local now = os.clock()
-  if not Fish.autoCast then if fishDown then fishUpFn() end; castJob = nil; Shared.fishStatus("Auto Lempar dimatikan"); return end
-  if now - job.start > 12 then if fishDown then fishUpFn() end; castJob = nil; Shared.fishStatus("Lempar timeout"); return end
-  if not job.pressed then
-   if now < job.pressAt then return end
-   if not fishDownFn() then castJob = nil; Shared.fishStatus("GAGAL klik virtual"); return end
-   job.pressed = true; job.pressTime = now; return
-  end
-  if not (castFill and castFill.Parent) then castFill = findCastFill() end
-  local charging = LocalPlayer:GetAttribute("CastCharge")
-  if charging then job.sawCharge = true; if not job.chargeStart then job.chargeStart = now end end
-
-  local p, ready = 0, false
-  if castFill then p = castFill.Size.Y.Scale; if p > 0.001 then job.sawPower = true end; ready = job.sawPower
-  elseif job.chargeStart then local x = ((now - job.chargeStart) * 1.1) % 2; p = (x <= 1) and x or (2 - x); ready = true end
-
-  if job.sawCharge and not charging then if fishDown then fishUpFn() end; castJob = nil; return end
-  if not job.sawPower and not job.sawCharge and now - job.pressTime > 0.55 then
-   if fishDown then fishUpFn() end
-   castJob = nil; pendingRecastAt = nil; awaitingCastSince = nil
-   if Fish.autoRecast then
-    Fish.autoRecast = false; Shared.refreshFishToggles(); Shared.refreshTabBadges()
-   end
-   Shared.fishStatus("Bait habis / gagal lempar (klik dilepas)")
-   return
-  end
-
-  local rising = p > job.prev; job.prev = p; job.lastP = p
-  if not ready then return end
-  local lead = 1.1 * (2 * avgDt + 0.02)
-  local rel = rising and (p >= math.max(PERFECT + 0.02, math.min(0.97, 1 - lead))) or (p >= PERFECT + lead + 0.01)
-  if not rel then return end
-  fishUpFn(); castJob = nil
-  local releasedAt = now
-  Shared.fishStatus(string.format("Lempar di %.2f, menunggu...", p))
-  task.delay(1.2, function()
-   if alive and LocalPlayer:GetAttribute("FishState") ~= "fight" then
-    Shared.fishStatus(string.format(lastPerfectTime >= releasedAt and "Lempar PERFECT (%.2f)" or "Lempar biasa (%.2f)", p))
-   end
-  end)
- end))
-
- track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
-  if typeof(LocalPlayer:GetAttribute("CastRequest")) ~= "string" then return end
-  failCount = 0; awaitingCastSince = nil; fishStats.casts += 1; Shared.updateFishStats()
-  if lastClickPos and os.clock() - lastClickTime < 2.5 then recastPos = lastClickPos end
-  if Fish.autoCast then startCastJob() end
- end))
- track(LocalPlayer:GetAttributeChangedSignal("CastPerfect"):Connect(function()
-  lastPerfectTime = os.clock(); fishStats.perfect += 1; Shared.updateFishStats()
- end))
-
- local function findMinigame()
-  local pg = LocalPlayer:FindFirstChild("PlayerGui")
-  local gui = pg and pg:FindFirstChild("FishingMinigame")
-  local panel = gui and gui:FindFirstChildWhichIsA("Frame")
-  local inner = panel and panel:FindFirstChildWhichIsA("Frame")
-  if not inner then return nil end
-  local tr, lbl, pf
-  for _, c in ipairs(inner:GetChildren()) do
-   if c:IsA("Frame") and c.Size.Y.Offset == 34 and not tr then tr = c
-   elseif c:IsA("Frame") and c.Size.Y.Offset == 6 and not pf then
-    for _, s in ipairs(c:GetChildren()) do if s:IsA("Frame") and s.Size.Y.Scale == 1 then pf = s; break end end
-   elseif c:IsA("TextLabel") and c.Size.Y.Offset == 36 and not lbl then lbl = c end
-  end
-  if not tr then return nil end
-  local bar, marker
-  for _, c in ipairs(tr:GetChildren()) do
-   if c:IsA("Frame") then if c.ZIndex == 2 then bar = c elseif c.ZIndex == 4 then marker = c end end
-  end
-  return (bar and marker) and { gui = gui, panel = panel, label = lbl, bar = bar, marker = marker, progFill = pf } or nil
- end
-
- local function setReelHold(want)
-  if want and not reelHolding then if fishDownFn() then reelHolding = true end
-  elseif not want and reelHolding then fishUpFn(); reelHolding = false end
- end
-
- track(RunService.RenderStepped:Connect(function(dt)
-  if not alive then return end
-  local now = os.clock()
-  local isFight = LocalPlayer:GetAttribute("FishState") == "fight"
-
-  if Fish.instantCatch and (isFight or now < suppressMinigameUntil) then
-   local pg = LocalPlayer:FindFirstChild("PlayerGui")
-   if pg then
-    local mg = pg:FindFirstChild("FishingMinigame")
-    if mg then
-     if mg.Enabled then mg.Enabled = false end
-     local ls = mg:FindFirstChild("Lose")
-     if ls and ls:IsA("Sound") and ls.IsPlaying then ls:Stop() end
-     if refs and refs.label and refs.label.Text == "The fish got away..." then refs.label.Text = "" end
-    end
-    local hb = pg:FindFirstChild("BlockHotbar")
-    if hb and not hb.Enabled then hb.Enabled = true end
-   end
-  end
-
-  if isFight and Fish.instantCatch and FA and fightStartClock > 0 and (now - fightStartClock) >= 0.40 and (now - lastInstantLandAttempt) >= 0.15 then
-   lastInstantLandAttempt = now; instantLandedThisFight = true; FA:FireServer("Land")
-  end
-
-  if (Fish.autoReel or Fish.instantCatch) and isFight then
-   if not (refs and refs.bar.Parent and refs.marker.Parent) then refs = findMinigame() end
-   if refs and refs.panel.Visible then
-    if refs.progFill then lastProgScale = refs.progFill.Size.X.Scale end
-    local txt = refs.label and refs.label.Text or ""
-    if txt ~= "GOT IT!" and txt ~= "The fish got away..." then
-     local x, net, fx = refs.bar.Position.X.Scale, refs.bar.Size.X.Scale, refs.marker.Position.X.Scale
-     if lastX then
-      local v = math.clamp((x - lastX) / math.max(dt, 1 / 240), -1.5, 1.5)
-      vEst = vEst + (v - vEst) * 0.6
-      local target = math.clamp(fx, net / 2, 1 - net / 2)
-      setReelHold((x + net / 2 + vEst * LATENCY + vEst * math.abs(vEst) / (2 * ACCEL)) < target)
-     end
-     lastX = x; return
-    end
-   end
-  end
-  setReelHold(false); lastX = nil; vEst = 0
- end))
-
- track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
-  local st = LocalPlayer:GetAttribute("FishState")
-  if st == "fight" then
-   fightSeen = true; instantLandedThisFight = false; lastProgScale = 0.3
-   fightStartClock = os.clock(); lastInstantLandAttempt = 0
-   Shared.fishStatus(Fish.instantCatch and "Ikan nyangkut! Silent Instant Catch..." or "Ikan menggigit! Menarik...")
-  end
-  if (prevState == "fight" and st ~= "fight") or (st == nil and prevState ~= nil) then
-   local now = os.clock()
-   if now - lastCycleEnd >= 0.35 then
-    lastCycleEnd = now
-    if Fish.instantCatch then suppressMinigameUntil = now + 1.2 end
-    pendingRecastAt = now + (Fish.instantCatch and 0.05 or (2.2 + math.random() * 1.4))
-    pendingSince = now
-    if fightSeen then
-     local didInst, finalProg = instantLandedThisFight, lastProgScale
-     fightSeen = false; instantLandedThisFight = false; fightStartClock = 0
-     task.delay(0.12, function()
-      local txt = refs and refs.label and refs.label.Text or ""
-      if txt == "GOT IT!" or (didInst and finalProg > 0.05) then
-       fishStats.caught += 1; Shared.fishStatus(didInst and "Instant Catch! Ikan didapat!" or "Ikan didapat!")
-      elseif txt == "The fish got away..." or finalProg <= 0.05 then
-       fishStats.lost += 1; Shared.fishStatus("Ikan lepas")
-      end
-      Shared.updateFishStats()
-     end)
-    end
-   end
-  end
-  prevState = st
- end))
-
- task.spawn(function()
-  while alive do
-   task.wait(0.03)
-   local now = os.clock()
-   if awaitingCastSince and now - awaitingCastSince > 4 then
-    awaitingCastSince = nil; failCount += 1
-    if failCount >= 3 then
-     Fish.autoRecast = false; Shared.refreshFishToggles(); Shared.refreshTabBadges()
-     Shared.fishStatus("Lempar ulang dimatikan (3x gagal)")
-    else
-     pendingRecastAt = now + (Fish.instantCatch and 0.5 or (2 + math.random() * 1.5)); pendingSince = now
-    end
-   end
-   if pendingRecastAt and Fish.autoCast and Fish.autoRecast then
-    if not recastPos then Shared.fishStatus("Klik air sekali dulu agar posisi terekam"); pendingRecastAt = nil
-    elseif now - pendingSince > 25 then pendingRecastAt = nil
-    elseif now >= pendingRecastAt and LocalPlayer:GetAttribute("FishState") == nil and not LocalPlayer:GetAttribute("CastCharge") and not castJob and not fishDown and not awaitingCastSince then
-     pendingRecastAt = nil; awaitingCastSince = now; Shared.fishStatus("Lempar ulang...")
-     task.spawn(function()
-      if not fishDownFn(recastPos) then awaitingCastSince = nil; Shared.fishStatus("GAGAL klik virtual"); return end
-      local t = os.clock()
-      while alive and not castJob and not LocalPlayer:GetAttribute("CastCharge") and os.clock() - t < 0.45 do task.wait() end
-      if not castJob then
-       if fishDown then fishUpFn() end
-       if not LocalPlayer:GetAttribute("CastCharge") then
-        awaitingCastSince = nil; pendingRecastAt = nil
-        Fish.autoRecast = false; Shared.refreshFishToggles(); Shared.refreshTabBadges()
-        Shared.fishStatus("Bait habis / lempar gagal (Auto Lempar Ulang OFF)")
-       end
-      end
-     end)
-    end
-   end
-  end
- end)
-
- function Shared.fishForceRelease()
-  castJob = nil; pendingRecastAt = nil; awaitingCastSince = nil
-  if reelHolding or fishDown then pcall(fishUpFn) end
-  reelHolding = false
- end
- table.insert(CleanupList, Shared.fishForceRelease)
+local FA,PERFECT,ACCEL,LATENCY=Mods.FishingAction,Mods.PERFECT,Mods.ACCEL,Mods.LATENCY
+local FishSpeed={
+castPressDelay=0.01,
+castChargeTimeout=0.45,
+perfectLeadFactor=1.05,
+instantLandDelay=0.3,
+instantLandInterval=0.1,
+recastDelayMin=0.03,
+recastDelayMax=1.0,
+minigameSuppressTime=0.8,
+failRecastDelay=0.3,
+}
+local fishDown,fishHeldPos=false,nil
+local lastClickPos,lastClickTime,recastPos=nil,0,nil
+local castJob,castFill,avgDt,lastPerfectTime,failCount,awaitingCastSince=nil,nil,1/60,0,0,nil
+local refs,reelHolding,lastX,vEst,fightStartClock=nil,false,nil,0,0
+local instantLandedThisFight,lastInstantLandAttempt,lastProgScale,suppressMinigameUntil=false,0,0.3,0
+local fightSeen,prevState,lastCycleEnd,pendingRecastAt,pendingSince=false,LocalPlayer:GetAttribute("FishState"),0,nil,0
+local function fishDownFn(pos)
+fishHeldPos=pos or Input.screenCenter()
+if Input.sendMouseRaw(true,fishHeldPos.X,fishHeldPos.Y,false)then fishDown=true;return true end
+return false
 end
-
-------------------------------------------------------------
--- 5. ENGINE C: AUTO SURGERY v3.5 (Full 14 Diagnoses + 4 Maladies)
-------------------------------------------------------------
+local function fishUpFn()
+local p=fishHeldPos or Input.screenCenter()
+Input.sendMouseRaw(false,p.X,p.Y,false)
+if mouse1release and(Input.mode=="EXEC" or not Input.vimWorked)then pcall(mouse1release)end
+fishDown=false
+end
+track(UserInputService.InputBegan:Connect(function(inp,gp)
+if not gp and inp.UserInputType==Enum.UserInputType.MouseButton1 and(os.clock()- Input.lastScriptMouseClock>=0.35)then
+lastClickPos=UserInputService:GetMouseLocation();lastClickTime=os.clock()
+end
+end))
+track(UserInputService.InputEnded:Connect(function(inp)
+if inp.UserInputType==Enum.UserInputType.MouseButton1 and(os.clock()- Input.lastScriptMouseClock>=0.15)then
+if castJob and not castJob.sawCharge and not castJob.sawPower then
+castJob=nil
+if fishDown then fishUpFn()end
+end
+end
+end))
+local function findCastFill()
+local pg=LocalPlayer:FindFirstChild("PlayerGui")
+local bb=pg and pg:FindFirstChild("CastMeter")
+if not bb then return nil end
+for _,d in ipairs(bb:GetDescendants())do
+if d:IsA("Frame")and d.AnchorPoint.X==0 and d.AnchorPoint.Y==1 then return d end
+end
+return nil
+end
+local function startCastJob()
+if castJob then return end
+local now=os.clock()
+local holding=fishDown or UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+castJob={
+start=now,pressed=holding,pressAt=now+(Fish.instantCatch and 0.02 or(0.15+math.random()*0.2)),
+pressTime=holding and now or nil,prev=0,lastP=0,sawPower=false,sawCharge=false,chargeStart=nil,tries=0,
+}
+Shared.fishStatus(holding and "Lempar: menunggu puncak..." or "Lempar: bersiap klik...")
+end
+track(RunService.RenderStepped:Connect(function(dt)
+if not alive then return end
+avgDt=avgDt+(math.min(dt,0.1)- avgDt)*0.1
+local job=castJob
+if not job then return end
+local now=os.clock()
+if not Fish.autoCast then if fishDown then fishUpFn()end;castJob=nil;Shared.fishStatus("Auto Lempar dimatikan");return end
+if now - job.start>12 then if fishDown then fishUpFn()end;castJob=nil;Shared.fishStatus("Lempar timeout");return end
+if not job.pressed then
+if now<job.pressAt then return end
+if not fishDownFn()then castJob=nil;Shared.fishStatus("GAGAL klik virtual");return end
+job.pressed=true;job.pressTime=now;return
+end
+if not(castFill and castFill.Parent)then castFill=findCastFill()end
+local charging=LocalPlayer:GetAttribute("CastCharge")
+if charging then job.sawCharge=true;if not job.chargeStart then job.chargeStart=now end end
+local p,ready=0,false
+if castFill then p=castFill.Size.Y.Scale;if p>0.001 then job.sawPower=true end;ready=job.sawPower
+elseif job.chargeStart then local x=((now - job.chargeStart)*1.1)%2;p=(x<=1)and x or(2 - x);ready=true end
+if job.sawCharge and not charging then if fishDown then fishUpFn()end;castJob=nil;return end
+if not job.sawPower and not job.sawCharge and now - job.pressTime>0.55 then
+if fishDown then fishUpFn()end
+castJob=nil;pendingRecastAt=nil;awaitingCastSince=nil
+if Fish.autoRecast then
+Fish.autoRecast=false;Shared.refreshFishToggles();Shared.refreshTabBadges()
+end
+Shared.fishStatus("Bait habis / gagal lempar (klik dilepas)")
+return
+end
+local rising=p>job.prev;job.prev=p;job.lastP=p
+if not ready then return end
+local lead=1.1*(2*avgDt+0.02)
+local rel=rising and(p>=math.max(PERFECT+0.02,math.min(0.97,1 - lead)))or(p>=PERFECT+lead+0.01)
+if not rel then return end
+fishUpFn();castJob=nil
+local releasedAt=now
+Shared.fishStatus(string.format("Lempar di %.2f, menunggu...",p))
+task.delay(1.2,function()
+if alive and LocalPlayer:GetAttribute("FishState")~="fight" then
+Shared.fishStatus(string.format(lastPerfectTime>=releasedAt and "Lempar PERFECT (%.2f)" or "Lempar biasa (%.2f)",p))
+end
+end)
+end))
+track(LocalPlayer:GetAttributeChangedSignal("CastRequest"):Connect(function()
+if typeof(LocalPlayer:GetAttribute("CastRequest"))~="string" then return end
+failCount=0;awaitingCastSince=nil;fishStats.casts+=1;Shared.updateFishStats()
+if lastClickPos and os.clock()- lastClickTime<2.5 then recastPos=lastClickPos end
+if Fish.autoCast then startCastJob()end
+end))
+track(LocalPlayer:GetAttributeChangedSignal("CastPerfect"):Connect(function()
+lastPerfectTime=os.clock();fishStats.perfect+=1;Shared.updateFishStats()
+end))
+local function findMinigame()
+local pg=LocalPlayer:FindFirstChild("PlayerGui")
+local gui=pg and pg:FindFirstChild("FishingMinigame")
+local panel=gui and gui:FindFirstChildWhichIsA("Frame")
+local inner=panel and panel:FindFirstChildWhichIsA("Frame")
+if not inner then return nil end
+local tr,lbl,pf
+for _,c in ipairs(inner:GetChildren())do
+if c:IsA("Frame")and c.Size.Y.Offset==34 and not tr then tr=c
+elseif c:IsA("Frame")and c.Size.Y.Offset==6 and not pf then
+for _,s in ipairs(c:GetChildren())do if s:IsA("Frame")and s.Size.Y.Scale==1 then pf=s;break end end
+elseif c:IsA("TextLabel")and c.Size.Y.Offset==36 and not lbl then lbl=c end
+end
+if not tr then return nil end
+local bar,marker
+for _,c in ipairs(tr:GetChildren())do
+if c:IsA("Frame")then if c.ZIndex==2 then bar=c elseif c.ZIndex==4 then marker=c end end
+end
+return(bar and marker)and{gui=gui,panel=panel,label=lbl,bar=bar,marker=marker,progFill=pf}or nil
+end
+local function setReelHold(want)
+if want and not reelHolding then if fishDownFn()then reelHolding=true end
+elseif not want and reelHolding then fishUpFn();reelHolding=false end
+end
+track(RunService.RenderStepped:Connect(function(dt)
+if not alive then return end
+local now=os.clock()
+local isFight=LocalPlayer:GetAttribute("FishState")=="fight"
+if Fish.instantCatch and(isFight or now<suppressMinigameUntil)then
+local pg=LocalPlayer:FindFirstChild("PlayerGui")
+if pg then
+local mg=pg:FindFirstChild("FishingMinigame")
+if mg then
+if mg.Enabled then mg.Enabled=false end
+local ls=mg:FindFirstChild("Lose")
+if ls and ls:IsA("Sound")and ls.IsPlaying then ls:Stop()end
+if refs and refs.label and refs.label.Text=="The fish got away..." then refs.label.Text="" end
+end
+local hb=pg:FindFirstChild("BlockHotbar")
+if hb and not hb.Enabled then hb.Enabled=true end
+end
+end
+if isFight and Fish.instantCatch and FA and fightStartClock>0 and(now - fightStartClock)>=0.40 and(now - lastInstantLandAttempt)>=0.15 then
+lastInstantLandAttempt=now;instantLandedThisFight=true;FA:FireServer("Land")
+end
+if(Fish.autoReel or Fish.instantCatch)and isFight then
+if not(refs and refs.bar.Parent and refs.marker.Parent)then refs=findMinigame()end
+if refs and refs.panel.Visible then
+if refs.progFill then lastProgScale=refs.progFill.Size.X.Scale end
+local txt=refs.label and refs.label.Text or ""
+if txt~="GOT IT!" and txt~="The fish got away..." then
+local x,net,fx=refs.bar.Position.X.Scale,refs.bar.Size.X.Scale,refs.marker.Position.X.Scale
+if lastX then
+local v=math.clamp((x - lastX)/math.max(dt,1/240),-1.5,1.5)
+vEst=vEst+(v - vEst)*0.6
+local target=math.clamp(fx,net/2,1 - net/2)
+setReelHold((x+net/2+vEst*LATENCY+vEst*math.abs(vEst)/(2*ACCEL))<target)
+end
+lastX=x;return
+end
+end
+end
+setReelHold(false);lastX=nil;vEst=0
+end))
+track(LocalPlayer:GetAttributeChangedSignal("FishState"):Connect(function()
+local st=LocalPlayer:GetAttribute("FishState")
+if st=="fight" then
+fightSeen=true;instantLandedThisFight=false;lastProgScale=0.3
+fightStartClock=os.clock();lastInstantLandAttempt=0
+Shared.fishStatus(Fish.instantCatch and "Ikan nyangkut! Silent Instant Catch..." or "Ikan menggigit! Menarik...")
+end
+if(prevState=="fight" and st~="fight")or(st==nil and prevState~=nil)then
+local now=os.clock()
+if now - lastCycleEnd>=0.35 then
+lastCycleEnd=now
+if Fish.instantCatch then suppressMinigameUntil=now+1.2 end
+pendingRecastAt=now+(Fish.instantCatch and 0.05 or(2.2+math.random()*1.4))
+pendingSince=now
+if fightSeen then
+local didInst,finalProg=instantLandedThisFight,lastProgScale
+fightSeen=false;instantLandedThisFight=false;fightStartClock=0
+task.delay(0.12,function()
+local txt=refs and refs.label and refs.label.Text or ""
+if txt=="GOT IT!" or(didInst and finalProg>0.05)then
+fishStats.caught+=1;Shared.fishStatus(didInst and "Instant Catch! Ikan didapat!" or "Ikan didapat!")
+elseif txt=="The fish got away..." or finalProg<=0.05 then
+fishStats.lost+=1;Shared.fishStatus("Ikan lepas")
+end
+Shared.updateFishStats()
+end)
+end
+end
+end
+prevState=st
+end))
+task.spawn(function()
+while alive do
+task.wait(0.03)
+local now=os.clock()
+if awaitingCastSince and now - awaitingCastSince>4 then
+awaitingCastSince=nil;failCount+=1
+if failCount>=3 then
+Fish.autoRecast=false;Shared.refreshFishToggles();Shared.refreshTabBadges()
+Shared.fishStatus("Lempar ulang dimatikan (3x gagal)")
+else
+pendingRecastAt=now+(Fish.instantCatch and 0.5 or(2+math.random()*1.5));pendingSince=now
+end
+end
+if pendingRecastAt and Fish.autoCast and Fish.autoRecast then
+if not recastPos then Shared.fishStatus("Klik air sekali dulu agar posisi terekam");pendingRecastAt=nil
+elseif now - pendingSince>25 then pendingRecastAt=nil
+elseif now>=pendingRecastAt and LocalPlayer:GetAttribute("FishState")==nil and not LocalPlayer:GetAttribute("CastCharge")and not castJob and not fishDown and not awaitingCastSince then
+pendingRecastAt=nil;awaitingCastSince=now;Shared.fishStatus("Lempar ulang...")
+task.spawn(function()
+if not fishDownFn(recastPos)then awaitingCastSince=nil;Shared.fishStatus("GAGAL klik virtual");return end
+local t=os.clock()
+while alive and not castJob and not LocalPlayer:GetAttribute("CastCharge")and os.clock()- t<0.45 do task.wait()end
+if not castJob then
+if fishDown then fishUpFn()end
+if not LocalPlayer:GetAttribute("CastCharge")then
+awaitingCastSince=nil;pendingRecastAt=nil
+Fish.autoRecast=false;Shared.refreshFishToggles();Shared.refreshTabBadges()
+Shared.fishStatus("Bait habis / lempar gagal (Auto Lempar Ulang OFF)")
+end
+end
+end)
+end
+end
+end
+end)
+function Shared.fishForceRelease()
+castJob=nil;pendingRecastAt=nil;awaitingCastSince=nil
+if reelHolding or fishDown then pcall(fishUpFn)end
+reelHolding=false
+end
+table.insert(CleanupList,Shared.fishForceRelease)
+end
 do
- local BC, WG, SA, BGet, BSync = Mods.BlockConfig, Mods.WorldGrid, Mods.SurgeryAction, Mods.BackpackGet, Mods.BackpackSync
- local DiagByName = {}
- if BC and BC.Surgery then
-  for _, tbl in ipairs({ "Diagnoses", "Maladies" }) do
-   local list = BC.Surgery[tbl]
-   if typeof(list) == "table" then
-    for _, def in pairs(list) do if typeof(def) == "table" and def.Name then DiagByName[def.Name] = def end end
-   end
-  end
- end
-
- local surgBackpack, surgSessionOpen, surgGx, surgGy = {}, false, nil, nil
- local surgState, labKitDone, forceToolNext, countedResult = nil, false, nil, false
- local lastActionAt, lastOpenedAt, failStreak, lastWrenchAt = 0, 0, 0, 0
- local guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
-
- local function resetSessionVars()
-  surgState = nil; labKitDone = false; forceToolNext = nil; countedResult = false; failStreak = 0
-  guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
- end
-
- local function refreshBag()
-  if not BGet then return end
-  local ok, data = pcall(function() return BGet:InvokeServer() end)
-  if ok and typeof(data) == "table" then surgBackpack = data end
- end
- task.spawn(refreshBag)
- if BSync then track(BSync.OnClientEvent:Connect(function(d) if typeof(d) == "table" then surgBackpack = d end end)) end
-
- local function hideSurgUI()
-  local pg = LocalPlayer:FindFirstChild("PlayerGui")
-  local sg = pg and pg:FindFirstChild("SurgeryUI")
-  if sg and sg.Enabled then sg.Enabled = false end
- end
-
- local function readUISnap(ignoreEn)
-  local pg = LocalPlayer:FindFirstChild("PlayerGui")
-  local sg = pg and pg:FindFirstChild("SurgeryUI")
-  if not sg or (not ignoreEn and not sg.Enabled) then return nil end
-  local mp
-  for _, ch in ipairs(sg:GetChildren()) do if ch:IsA("Frame") and ch.Size == UDim2.fromOffset(880, 540) then mp = ch; break end end
-  if not mp then return nil end
-  local lc, tc, logL, skT
-  for _, ch in ipairs(mp:GetChildren()) do
-   if ch:IsA("Frame") then
-    if ch.Size == UDim2.fromOffset(372, 392) then lc = ch
-    elseif ch.Size == UDim2.fromOffset(476, 392) then tc = ch
-    elseif ch.Size == UDim2.new(1, 0, 0, 60) then
-     for _, d in ipairs(ch:GetDescendants()) do if d:IsA("TextLabel") and d.TextXAlignment == Enum.TextXAlignment.Right and d.Text:find("/", 1, true) then skT = d.Text end end
-    elseif ch.Size == UDim2.new(1, -168, 0, 50) then
-     local s = ch:FindFirstChildWhichIsA("TextLabel"); if s then logL = s end
-    end
-   end
-  end
-  if not (lc and tc) then return nil end
-  local diagT, pulseT, badges = "", "", {}
-  for _, ch in ipairs(lc:GetChildren()) do
-   if ch:IsA("TextLabel") and ch.Position == UDim2.fromOffset(102, 30) then diagT = ch.Text
-   elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 60) then
-    for _, s in ipairs(ch:GetChildren()) do if s:IsA("TextLabel") and s.Position == UDim2.new(1, -104, 0, 30) then pulseT = s.Text; break end end
-   elseif ch:IsA("Frame") and ch.Size == UDim2.fromOffset(348, 156) then
-    for _, cell in ipairs(ch:GetChildren()) do
-     if cell:IsA("Frame") then
-      local k, v
-      for _, l in ipairs(cell:GetChildren()) do
-       if l:IsA("TextLabel") then
-        if l.Position == UDim2.fromOffset(8, 2) then k = l.Text
-        elseif l.Position == UDim2.fromOffset(6, 14) then v = l.Text end
-       end
-      end
-      if k and v then badges[k] = v end
-     end
-    end
-   end
-  end
-  local fixB
-  for _, ch in ipairs(tc:GetChildren()) do if ch:IsA("TextButton") and ch.Size == UDim2.fromOffset(448, 40) then fixB = ch; break end end
-  return {
-   sg = sg, diag = diagT, skill = tonumber(string.match(skT or "", "^(%d+)")) or 0,
-   pulse = pulseT, badges = badges, log = logL and logL.Text or "",
-   canFix = fixB and fixB.Visible and fixB.Active or false,
-  }
- end
-
- local function snapToState(snap)
-  local b = snap.badges
-  local stT = b.STATUS or ""
-  if stT == "..." or stT == "" then return nil end
-  local coma = (BC and BC.Surgery and BC.Surgery.ComaTurns) or 18
-  local heart, slp, com = nil, 0, 0
-  if stT:find("HEART STOPPED", 1, true) or snap.pulse == "FLATLINE!" then heart = tonumber(string.match(stT, "%((%d+)%)")) or 1
-  elseif stT == "Near coma" then slp = coma - 3
-  elseif stT:sub(1, 6) == "Asleep" then slp = tonumber(string.match(stT, "%((%d+)%)")) or 1
-  elseif stT == "Coming to" then com = 1 end
-  local blood = (snap.pulse == "FLATLINE!" and 0) or (snap.pulse == "Very weak" and 15) or (snap.pulse == "Weak" and 35) or (snap.pulse == "Steady" and 60) or 85
-  local rM = { None = 0, ["Slowly rising"] = 1, Climbing = 2, ["Climbing fast"] = 3 }
-  local dM = { Clean = 0, ["Not sanitized"] = 1, Unclean = 2, Unsanitary = 3 }
-  local vM = { Clear = 0, ["Hard to see"] = 1 }
-  local blM = { None = 0, Slow = 1, Bleeding = 2, ["Quick!"] = 3 }
-  local incT, bonesT = b.INCISIONS or "0", b.BONES or ""
-  local isU = (bonesT ~= "Use Ultrasound")
-  return {
-   active = true, fixed = string.find(string.lower(snap.log or ""), "now close up", 1, true) ~= nil,
-   lab = false, ultra = isU, canFix = snap.canFix, diag = snap.diag, log = snap.log, skill = snap.skill,
-   heart = heart, blood = blood, sleep = slp, coming = com,
-   temp = tonumber(string.match(b.TEMPERATURE or "", "([%d%.]+)")) or 98.6,
-   rate = rM[b.FEVER or "None"] or 0, dirt = dM[b["OPERATION SITE"] or "Clean"] or 0,
-   vis = vM[b.VISIBILITY or "Clear"] or 2, bleed = blM[b.BLEEDING or "None"] or 0,
-   inc = tonumber(string.match(incT, "^(%d+)")) or 0, needInc = tonumber(string.match(incT, "/%s*(%d+)")),
-   broken = isU and (tonumber(string.match(bonesT, "(%d+)%s*broken")) or 0) or nil,
-   shattered = isU and (tonumber(string.match(bonesT, "(%d+)%s*shattered")) or 0) or nil,
-  }
- end
-
- track(LocalPlayer:GetAttributeChangedSignal("SurgeryRequest"):Connect(function()
-  local req = LocalPlayer:GetAttribute("SurgeryRequest")
-  if typeof(req) ~= "string" then return end
-  local gxS, gyS = string.match(req, "^(%-?%d+),(%-?%d+),")
-  local gx, gy = tonumber(gxS), tonumber(gyS)
-  if not gx or not gy then return end
-  surgGx, surgGy = gx, gy
-  surgSessionOpen = true; resetSessionVars(); lastOpenedAt = os.clock(); lastActionAt = os.clock()
-  task.spawn(refreshBag)
-  if Surg.autoSolve then task.defer(hideSurgUI) end
- end))
-
- local function fmtInfo(st)
-  if not st then return "Pasien: -" end
-  local slp = st.heart and "FLAT!" or ((st.sleep or 0) > 0 and ("Slp:" .. st.sleep) or ((st.coming or 0) > 0 and "Com" or "Awk"))
-  local ph = st.fixed and "FIXD" or ((st.ultra == false or st.broken == nil) and "B:?" or string.format("B:%d/%d", st.broken or 0, st.shattered or 0))
-  return string.format("%s | %s | T:%.0f | V:%d | Inc:%d%s | %s | Sk:%d",
-   st.diag ~= "" and st.diag or "Pasien", slp, st.temp or 98.6, st.vis or 0,
-   st.inc or 0, st.needInc and ("/" .. st.needInc) or "", ph, math.floor(tonumber(st.skill) or 0))
- end
-
- local function stopMissing(toolId)
-  refreshBag()
-  if (surgBackpack[toolId] or 0) > 0 then return false end
-  local name = (BC and BC.ById and BC.ById[toolId] and BC.ById[toolId].Name) or toolId
-  Surg.autoSolve = false; Surg.autoWrench = false; surgSessionOpen = false
-  Shared.refreshSurgToggles(); Shared.refreshTabBadges()
-  Shared.surgStatus("STOK HABIS: " .. name .. " (x0)! Isi tas lalu nyalakan lagi.")
-  return true
- end
-
- local function chooseTool(st)
-  if not st or st.result ~= nil or st.active == false then return nil, nil, nil end
-  local function has(id) return (surgBackpack[id] or 0) > 0 end
-  if forceToolNext then
-   local f = forceToolNext; forceToolNext = nil
-   if has(f) then return "TOOL", f, "Dipaksa server -> " .. f end
-   return nil, f, "Butuh " .. f .. " (habis)!"
-  end
-  if st.lab ~= nil then labKitDone = (st.lab == true)
-  elseif st.log and string.find(string.lower(st.log), "lab", 1, true) then labKitDone = false end
-
-  local coma = (BC and BC.Surgery and BC.Surgery.ComaTurns) or 18
-  local sleep = st.sleep or 0
-  local nearComa = sleep > (coma - 4)
-  local safeAnesth = sleep <= (coma - 10)
-  local isAsleep = sleep > 0
-  local resleepCut = (sleep <= 1) and safeAnesth
-  local blood, temp, rate, dirt, vis, bleed = st.blood or 100, st.temp or 98.6, st.rate or 0, st.dirt or 0, st.vis or 0, st.bleed or 0
-  local inc, needInc, broken, shattered = st.inc or 0, st.needInc, st.broken or 0, st.shattered or 0
-  local diagDef = st.diag and DiagByName[st.diag] or nil
-  local needsUltra = not ((st.ultra == true) or (st.broken ~= nil))
-  local boneRequired = (st.diag == "Unknown" or st.diag == "") or (diagDef and (diagDef.broken or diagDef.shattered))
-  local needsFix = true
-  if diagDef and diagDef.fix == false then needsFix = false end
-  local isFlu = (diagDef and diagDef.flu == true) or (st.diag == "Bird Flu")
-  local isFixed, canFix = (st.fixed == true), (st.canFix == true)
-
-  -- 1. Darurat nyawa & pandangan tertutup
-  if st.heart ~= nil then
-   if has("SurgDefib") then return "TOOL", "SurgDefib", "Jantung berhenti -> Defibrillator" end
-   return nil, "SurgDefib", "Butuh Surgical Defibrillator (habis)!"
-  end
-  if vis >= 2 then
-   if has("SurgSponge") then return "TOOL", "SurgSponge", "Pandangan tertutup -> Sponge" end
-   return nil, "SurgSponge", "Butuh Surgical Sponge (habis)!"
-  end
-  if blood <= 35 and not guards.transCap and has("SurgTransfusion") then
-   return "TOOL", "SurgTransfusion", "Pulse kritis -> Transfusion"
-  end
-  if bleed >= 3 then
-   if isFixed or inc == 0 then
-    if has("SurgStitches") then return "TOOL", "SurgStitches", "Jahit pendarahan -> Stitches" end
-    return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
-   elseif has("SurgClamp") then return "TOOL", "SurgClamp", "Pendarahan Quick! -> Clamp"
-   elseif blood <= 55 and not guards.transCap and has("SurgTransfusion") then return "TOOL", "SurgTransfusion", "Darah kritis -> Transfusion" end
-  end
-  if blood <= 55 and (bleed >= 2 or (diagDef and diagDef.Id == "HeadInjury")) and not guards.transCap and has("SurgTransfusion") then
-   return "TOOL", "SurgTransfusion", "Pulse Weak -> Transfusion"
-  end
-
-  -- 2. Bird Flu
-  if isFlu then
-   if not labKitDone then
-    if has("SurgLabKit") then return "TOOL", "SurgLabKit", "Bird Flu -> Lab Kit" end
-    return nil, "SurgLabKit", "Butuh Surgical Lab Kit (habis)!"
-   end
-   if rate > 0 or (temp > 100.4 and not guards.antiBioCap) then
-    if has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Bird Flu -> Antibiotics" end
-    return nil, "SurgAntibiotics", "Butuh Surgical Antibiotics (habis)!"
-   end
-   return nil, nil, "Menunggu Bird Flu selesai..."
-  end
-
-  -- 3. Hentikan bleed awal, bersihkan dirt, tahan bleed >= 2, & obati demam tinggi/climbing
-  if bleed >= 1 and inc == 0 and has("SurgStitches") then
-   return "TOOL", "SurgStitches", "Hentikan pendarahan awal -> Stitches"
-  end
-  if dirt >= 2 and not guards.antiSeptCap and has("SurgAntiseptic") then
-   return "TOOL", "SurgAntiseptic", "Area kotor -> Antiseptic"
-  end
-  if bleed >= 2 and inc > 0 and has("SurgClamp") then
-   return "TOOL", "SurgClamp", "Perlambat pendarahan -> Clamp"
-  end
-  if (rate >= 2 or temp >= 103.0) and (temp >= 103.0 or not guards.antiBioCap) then
-   if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Demam tinggi -> Lab Kit"
-   elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan demam -> Antibiotics" end
-  end
-
-  -- 4. Pasien sudah Fixed (atau prosedur fix=false selesai): tutup sayatan & rapikan
-  local readyClose = isFixed or (needsFix == false and (not boneRequired or not needsUltra) and broken == 0 and shattered == 0 and (needInc == nil or inc >= needInc))
-  if readyClose then
-   if inc > 0 or bleed > 0 then
-    if has("SurgStitches") then return "TOOL", "SurgStitches", "Menutup pasien (" .. inc .. " inc) -> Stitches" end
-    return nil, "SurgStitches", "Butuh Surgical Stitches (habis)!"
-   end
-   if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Bersihkan akhir -> Antiseptic" end
-   if (rate >= 1 or temp > 99.5) and not guards.closeAntiBioStop then
-    if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Lab akhir (T>" .. string.format("%.0f", temp) .. ") -> Lab Kit"
-    elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Turunkan suhu akhir -> Antibiotics" end
-   end
-   if blood <= 50 and not guards.transCap and has("SurgTransfusion") then return "TOOL", "SurgTransfusion", "Kuatkan pulse akhir -> Transfusion" end
-   return nil, nil, "Menunggu operasi selesai..."
-  end
-
-  -- 5. Ultrasound untuk diagnosa & status tulang hijau (OK)
-  if needsUltra then
-   if has("SurgUltrasound") then return "TOOL", "SurgUltrasound", "Cek dalam -> Ultrasound" end
-   if boneRequired then return nil, "SurgUltrasound", "Butuh Surgical Ultrasound (habis)!" end
-  end
-
-  -- 6. Tulang hancur & patah (jaga tetap tidur saat ada sayatan/tindakan tulang)
-  if shattered > 0 then
-   if inc == 0 then
-    if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Sterilisasi sebelum sayat -> Antiseptic" end
-    if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic" end
-    if not isAsleep then
-     if nearComa then return nil, nil, "Near coma, menunggu..." end
-     return nil, "SurgAnesthetic", "Butuh Surgical Anesthetic (habis)!"
-    end
-    if has("SurgScalpel") then return "TOOL", "SurgScalpel", "Sayatan untuk Pins -> Scalpel" end
-    return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
-   else
-    if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then
-     return "TOOL", "SurgAnesthetic", "Jaga pasien tidur (Pins) -> Anesthetic"
-    end
-    if has("SurgPins") then return "TOOL", "SurgPins", "Tulang hancur (" .. shattered .. ") -> Pins" end
-    return nil, "SurgPins", "Butuh Surgical Pins (habis)!"
-   end
-  end
-  if broken > 0 then
-   if inc > 0 and (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then
-    return "TOOL", "SurgAnesthetic", "Jaga pasien tidur (Splint) -> Anesthetic"
-   end
-   if has("SurgSplint") then return "TOOL", "SurgSplint", "Tulang patah (" .. broken .. ") -> Splint" end
-   return nil, "SurgSplint", "Butuh Surgical Splint (habis)!"
-  end
-
-  -- 7. Sayatan sesuai kebutuhan
-  if needInc ~= nil and inc < needInc then
-   if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Sterilisasi sebelum sayat -> Antiseptic" end
-   if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic" end
-   if not isAsleep then
-    if nearComa then return nil, nil, "Near coma, menunggu..." end
-    return nil, "SurgAnesthetic", "Butuh Surgical Anesthetic (habis)!"
-   end
-   if has("SurgScalpel") then return "TOOL", "SurgScalpel", string.format("Sayatan (%d/%d) -> Scalpel", inc, needInc) end
-   return nil, "SurgScalpel", "Butuh Surgical Scalpel (habis)!"
-  end
-
-  -- 8. Pastikan indikator penting HIJAU sebelum FIX IT (hemat Sponge & hentikan Antibiotics bila temp mentok ~99)
-  if not canFix or guards.preFixOps < 6 then
-   if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then
-    return "TOOL", "SurgAntiseptic", "Hijaukan Site -> Antiseptic"
-   end
-   if (rate >= 1 or temp > 100.4) and not guards.antiBioCap then
-    if not labKitDone and has("SurgLabKit") then return "TOOL", "SurgLabKit", "Hijaukan Fever -> Lab Kit"
-    elseif has("SurgAntibiotics") then return "TOOL", "SurgAntibiotics", "Hijaukan Temp/Fever -> Antibiotics" end
-   end
-   if bleed >= 1 and inc == 0 and has("SurgStitches") then
-    return "TOOL", "SurgStitches", "Hijaukan Bleeding -> Stitches"
-   end
-   if blood <= 65 and not guards.transCap and has("SurgTransfusion") then
-    return "TOOL", "SurgTransfusion", "Hijaukan Pulse -> Transfusion"
-   end
-   if inc > (needInc or 0) and has("SurgStitches") then
-    return "TOOL", "SurgStitches", "Tutup sayatan berlebih -> Stitches"
-   end
-  end
-  if (not isAsleep or (sleep <= 1 and safeAnesth)) and not nearComa and has("SurgAnesthetic") then
-   return "TOOL", "SurgAnesthetic", "Hijaukan Status (tidur) -> Anesthetic"
-  end
-
-  if canFix then
-   return "FIX", nil, "Semua siap/hijau -> FIX IT!"
-  end
-  return nil, nil, "Menunggu kondisi siap..."
- end
-
- local function handleResult(st)
-  if not st or (st.result == nil and st.active ~= false) then return false end
-  if not countedResult then
-   countedResult = true
-   if st.result == "success" then
-    surgStats.success += 1; Shared.surgStatus("Operasi SUKSES! (Skill " .. tostring(math.floor(tonumber(st.skill) or 0)) .. "/100)")
-   else
-    surgStats.fail += 1; Shared.surgStatus("Operasi GAGAL: " .. tostring(st.log or "Selesai"))
-   end
-   Shared.updateSurgStats()
-  end
-  surgSessionOpen = false; surgState = nil
-  if Surg.autoClose then hideSurgUI() end
-  return true
- end
-
- local function findSurgE()
-  if not (BC and WG) then return nil end
-  local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-  if not hrp then return nil end
-  local cx, cy = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
-  local d = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
-  for _, off in ipairs({ { d, 0 }, { -d, 0 }, { 0, 0 }, { 0, 1 }, { 0, -1 }, { d, 1 }, { d, -1 } }) do
-   local tx, ty = cx + off[1], cy + off[2]
-   if BC.InBounds(tx, ty) and WG.get(tx, ty, false) == "SurgE" then return tx, ty end
-  end
-  return nil
- end
-
- task.spawn(function()
-  while alive do
-   if Surg.autoSolve or Surg.autoWrench then
-    task.wait(0.06)
-    local now = os.clock()
-    if not surgSessionOpen then
-     local snap = readUISnap(false)
-     local req = snap and LocalPlayer:GetAttribute("SurgeryRequest")
-     if typeof(req) == "string" then
-      local gxS, gyS = string.match(req, "^(%-?%d+),(%-?%d+),")
-      if gxS and gyS then
-       surgGx, surgGy = tonumber(gxS), tonumber(gyS)
-       surgState = snapToState(snap)
-       if surgState then surgSessionOpen = true; countedResult = false; refreshBag() end
-      end
-     end
-    end
-
-    if surgSessionOpen and Surg.autoSolve then
-     hideSurgUI()
-     if not surgState then
-      local snap = readUISnap(true)
-      if snap then
-       local parsed = snapToState(snap)
-       if parsed then surgState = parsed; Shared.surgInfo(fmtInfo(surgState))
-       elseif snap.log ~= "" and snap.log ~= "Preparing the operating table..." then Shared.surgStatus(snap.log); surgSessionOpen = false
-       elseif (now - lastOpenedAt) > 2.5 then Shared.surgStatus("Timeout meja operasi"); surgSessionOpen = false
-       else Shared.surgStatus("Menyiapkan meja operasi...") end
-      elseif (now - lastOpenedAt) > 2.0 then surgSessionOpen = false end
-     elseif surgState.result ~= nil or surgState.active == false then
-      handleResult(surgState)
-     elseif (now - lastActionAt) >= Surg.delay then
-      local kind, tid, reason = chooseTool(surgState)
-      if kind == "FIX" or (kind == "TOOL" and tid) then
-       if not SA then Shared.surgStatus("SurgeryAction tidak ada"); surgSessionOpen = false
-       else
-        local prevSt = surgState
-        Shared.surgStatus(reason)
-        local ok, res = pcall(function()
-         if kind == "FIX" then return SA:InvokeServer("Fix", surgGx, surgGy) end
-         return SA:InvokeServer("Tool", surgGx, surgGy, tid)
-        end)
-        lastActionAt = os.clock()
-        if ok and typeof(res) == "table" then
-         if res.state then surgState = res.state; Shared.surgInfo(fmtInfo(surgState)) end
-         local low = string.lower(tostring((res.state and res.state.log) or res.message or ""))
-         if string.find(low, "slow", 1, true) then
-          Shared.surgStatus("Slow down doctor, jeda sebentar..."); lastActionAt = os.clock() + 0.7; task.wait(0.7)
-         elseif res.ok then
-          failStreak = 0; surgStats.actions += 1; Shared.updateSurgStats()
-          if prevSt and prevSt.canFix and kind == "TOOL" then guards.preFixOps += 1 end
-          if not string.find(low, "fail", 1, true) then
-           local key = kind == "FIX" and "FIX" or tid
-           guards.sameCount = (guards.sameTool == key) and (guards.sameCount + 1) or 1
-           guards.sameTool = key
-           if prevSt and res.state then
-            if tid == "SurgAntibiotics" then
-             local newT, oldT = res.state.temp or 0, prevSt.temp or 0
-             local newR, oldR = res.state.rate or 0, prevSt.rate or 0
-             local isFluDiag = (prevSt.diag == "Bird Flu")
-             if prevSt.fixed or (prevSt.inc == 0 and (prevSt.broken or 0) == 0 and (prevSt.shattered or 0) == 0) then
-              if newT <= 99.5 and newR == 0 then
-               guards.closeAntiBioStop = true
-              elseif newR >= oldR and newT >= oldT then
-               guards.closeAntiNoDrop += 1
-               if guards.closeAntiNoDrop >= 2 then guards.closeAntiBioStop = true end
-              else
-               guards.closeAntiNoDrop = 0
-              end
-             elseif (newR >= oldR and newT >= oldT) or (not isFluDiag and newT <= 99.5 and newR >= oldR) then
-              guards.antiBioNoDrop += 1
-              if (not isFluDiag and newT <= 99.5) or guards.antiBioNoDrop >= 2 then guards.antiBioCap = true end
-             else
-              guards.antiBioNoDrop = 0
-             end
-            end
-            if tid == "SurgAntiseptic" and (res.state.dirt or 0) >= (prevSt.dirt or 0) and guards.sameCount >= 2 then guards.antiSeptCap = true end
-            if tid == "SurgTransfusion" and (res.state.blood or 0) <= (prevSt.blood or 0) and guards.sameCount >= 2 then guards.transCap = true end
-           end
-           if kind == "FIX" and res.state and not res.state.fixed and res.state.log then Shared.surgStatus("FIX: " .. tostring(res.state.log)) end
-           if tid == "SurgLabKit" and (res.state == nil or res.state.lab ~= false) then labKitDone = true end
-          end
-          if kind == "TOOL" and tid and surgBackpack[tid] then surgBackpack[tid] = math.max(0, surgBackpack[tid] - 1) end
-          if surgState and (surgState.result ~= nil or surgState.active == false) then handleResult(surgState) end
-         else
-          failStreak += 1; local msg = tostring(res.message or "Aksi ditolak"); local mLow = string.lower(msg); refreshBag()
-          local reqMap = {
-           { "sponge", "SurgSponge" }, { "lab", "SurgLabKit" }, { "ultrasound", "SurgUltrasound" },
-           { "antiseptic", "SurgAntiseptic" }, { "antibiotic", "SurgAntibiotics" }, { "anesthetic", "SurgAnesthetic" },
-           { "stitch", "SurgStitches" }, { "splint", "SurgSplint" }, { "pin", "SurgPins" },
-           { "scalpel", "SurgScalpel" }, { "defib", "SurgDefib" }, { "transfusion", "SurgTransfusion" }, { "clamp", "SurgClamp" },
-          }
-          local matchedTool
-          for _, p in ipairs(reqMap) do
-           if string.find(mLow, p[1], 1, true) then matchedTool = p[2]; break end
-          end
-          if matchedTool then
-           if matchedTool == "SurgLabKit" then labKitDone = false end
-           if (surgBackpack[matchedTool] or 0) > 0 then forceToolNext = matchedTool; failStreak = 0; Shared.surgStatus("Server minta: " .. matchedTool)
-           else stopMissing(matchedTool) end
-          else
-           Shared.surgStatus(msg)
-           if failStreak >= 5 then surgSessionOpen = false; surgState = nil else task.wait(0.45) end
-          end
-         end
-        else
-         failStreak += 1; Shared.surgStatus("Gagal hubungi SurgeryAction")
-         if failStreak >= 4 then surgSessionOpen = false; surgState = nil else task.wait(0.45) end
-        end
-       end
-      elseif tid and reason and string.find(reason, "habis", 1, true) then
-       if not stopMissing(tid) then Shared.surgStatus("Refresh tas...") end
-       task.wait(0.25)
-      elseif reason then Shared.surgStatus(reason); task.wait(0.25) end
-     end
-    elseif not surgSessionOpen and Surg.autoWrench and not (BP.autoBreak or BP.autoPlace) and (now - lastWrenchAt) >= 1.1 then
-     local tx, ty = findSurgE()
-     if tx and ty then
-      lastWrenchAt = now; refreshBag(); Shared.surgStatus("Membuka Surg-E...")
-      if SA then
-       local ok, res = pcall(function() return SA:InvokeServer("Start", tx, ty) end)
-       if ok and typeof(res) == "table" then
-        if res.ok and res.state then
-         surgGx, surgGy = tx, ty; resetSessionVars(); surgState = res.state; surgSessionOpen = true
-         labKitDone = (res.state.lab == true); lastOpenedAt = os.clock(); lastActionAt = os.clock()
-         Shared.surgInfo(fmtInfo(surgState)); Shared.surgStatus("Surg-E siap...")
-        else Shared.surgStatus(tostring(res.message or "Surg-E cooldown/malpractice")); task.wait(0.6) end
-       end
-      elseif Shared.ensureWrenchTool and Shared.ensureWrenchTool() then
-       local okAim, pos = Shared.aimAt(tx, ty)
-       if okAim then Input.sendMouseRaw(true, pos.X, pos.Y); task.wait(0.05); Input.sendMouseRaw(false, pos.X, pos.Y) end
-      end
-     else Shared.surgStatus("Berdiri di dekat Surg-E (jarak 1 tile)") end
-    elseif not surgSessionOpen then Shared.surgStatus("Menunggu Wrench pasien / Surg-E...") end
-   else task.wait(0.15) end
-  end
- end)
-
- function Shared.onSurgSolveToggle(on) if not on then surgSessionOpen = false; resetSessionVars() end end
- function Shared.setSurgDelay(v)
-  Surg.delay = math.clamp(math.floor(v * 20 + 0.5) / 20, 0.25, 1.50)
-  if Shared.surgDelayLabel then Shared.surgDelayLabel.Text = string.format("%.2fs", Surg.delay) end
- end
- table.insert(CleanupList, function() surgSessionOpen = false end)
+local BC,WG,SA,BGet,BSync=Mods.BlockConfig,Mods.WorldGrid,Mods.SurgeryAction,Mods.BackpackGet,Mods.BackpackSync
+local DiagByName={}
+if BC and BC.Surgery then
+for _,tbl in ipairs({"Diagnoses","Maladies"})do
+local list=BC.Surgery[tbl]
+if typeof(list)=="table" then
+for _,def in pairs(list)do if typeof(def)=="table" and def.Name then DiagByName[def.Name]=def end end
 end
-
-------------------------------------------------------------
--- 5b. ENGINE D: ANTI-AFK (Idled Hook + Backup Timer)
-------------------------------------------------------------
+end
+end
+local surgBackpack,surgSessionOpen,surgGx,surgGy={},false,nil,nil
+local surgState,labKitDone,forceToolNext,countedResult=nil,false,nil,false
+local lastActionAt,lastOpenedAt,failStreak,lastWrenchAt=0,0,0,0
+local guards={antiBioCap=false,antiBioNoDrop=0,closeAntiBioStop=false,closeAntiNoDrop=0,antiSeptCap=false,transCap=false,sameTool=nil,sameCount=0,preFixOps=0}
+local function resetSessionVars()
+surgState=nil;labKitDone=false;forceToolNext=nil;countedResult=false;failStreak=0
+guards={antiBioCap=false,antiBioNoDrop=0,closeAntiBioStop=false,closeAntiNoDrop=0,antiSeptCap=false,transCap=false,sameTool=nil,sameCount=0,preFixOps=0}
+end
+local function refreshBag()
+if not BGet then return end
+local ok,data=pcall(function()return BGet:InvokeServer()end)
+if ok and typeof(data)=="table" then surgBackpack=data end
+end
+task.spawn(refreshBag)
+if BSync then track(BSync.OnClientEvent:Connect(function(d)if typeof(d)=="table" then surgBackpack=d end end))end
+local function hideSurgUI()
+local pg=LocalPlayer:FindFirstChild("PlayerGui")
+local sg=pg and pg:FindFirstChild("SurgeryUI")
+if sg and sg.Enabled then sg.Enabled=false end
+end
+local function readUISnap(ignoreEn)
+local pg=LocalPlayer:FindFirstChild("PlayerGui")
+local sg=pg and pg:FindFirstChild("SurgeryUI")
+if not sg or(not ignoreEn and not sg.Enabled)then return nil end
+local mp
+for _,ch in ipairs(sg:GetChildren())do if ch:IsA("Frame")and ch.Size==UDim2.fromOffset(880,540)then mp=ch;break end end
+if not mp then return nil end
+local lc,tc,logL,skT
+for _,ch in ipairs(mp:GetChildren())do
+if ch:IsA("Frame")then
+if ch.Size==UDim2.fromOffset(372,392)then lc=ch
+elseif ch.Size==UDim2.fromOffset(476,392)then tc=ch
+elseif ch.Size==UDim2.new(1,0,0,60)then
+for _,d in ipairs(ch:GetDescendants())do if d:IsA("TextLabel")and d.TextXAlignment==Enum.TextXAlignment.Right and d.Text:find("/",1,true)then skT=d.Text end end
+elseif ch.Size==UDim2.new(1,-168,0,50)then
+local s=ch:FindFirstChildWhichIsA("TextLabel");if s then logL=s end
+end
+end
+end
+if not(lc and tc)then return nil end
+local diagT,pulseT,badges="","",{}
+for _,ch in ipairs(lc:GetChildren())do
+if ch:IsA("TextLabel")and ch.Position==UDim2.fromOffset(102,30)then diagT=ch.Text
+elseif ch:IsA("Frame")and ch.Size==UDim2.fromOffset(348,60)then
+for _,s in ipairs(ch:GetChildren())do if s:IsA("TextLabel")and s.Position==UDim2.new(1,-104,0,30)then pulseT=s.Text;break end end
+elseif ch:IsA("Frame")and ch.Size==UDim2.fromOffset(348,156)then
+for _,cell in ipairs(ch:GetChildren())do
+if cell:IsA("Frame")then
+local k,v
+for _,l in ipairs(cell:GetChildren())do
+if l:IsA("TextLabel")then
+if l.Position==UDim2.fromOffset(8,2)then k=l.Text
+elseif l.Position==UDim2.fromOffset(6,14)then v=l.Text end
+end
+end
+if k and v then badges[k]=v end
+end
+end
+end
+end
+local fixB
+for _,ch in ipairs(tc:GetChildren())do if ch:IsA("TextButton")and ch.Size==UDim2.fromOffset(448,40)then fixB=ch;break end end
+return{
+sg=sg,diag=diagT,skill=tonumber(string.match(skT or "","^(%d+)"))or 0,
+pulse=pulseT,badges=badges,log=logL and logL.Text or "",
+canFix=fixB and fixB.Visible and fixB.Active or false,
+}
+end
+local function snapToState(snap)
+local b=snap.badges
+local stT=b.STATUS or ""
+if stT=="..." or stT=="" then return nil end
+local coma=(BC and BC.Surgery and BC.Surgery.ComaTurns)or 18
+local heart,slp,com=nil,0,0
+if stT:find("HEART STOPPED",1,true)or snap.pulse=="FLATLINE!" then heart=tonumber(string.match(stT,"%((%d+)%)"))or 1
+elseif stT=="Near coma" then slp=coma - 3
+elseif stT:sub(1,6)=="Asleep" then slp=tonumber(string.match(stT,"%((%d+)%)"))or 1
+elseif stT=="Coming to" then com=1 end
+local blood=(snap.pulse=="FLATLINE!" and 0)or(snap.pulse=="Very weak" and 15)or(snap.pulse=="Weak" and 35)or(snap.pulse=="Steady" and 60)or 85
+local rM={None=0,["Slowly rising"]=1,Climbing=2,["Climbing fast"]=3}
+local dM={Clean=0,["Not sanitized"]=1,Unclean=2,Unsanitary=3}
+local vM={Clear=0,["Hard to see"]=1}
+local blM={None=0,Slow=1,Bleeding=2,["Quick!"]=3}
+local incT,bonesT=b.INCISIONS or "0",b.BONES or ""
+local isU=(bonesT~="Use Ultrasound")
+return{
+active=true,fixed=string.find(string.lower(snap.log or ""),"now close up",1,true)~=nil,
+lab=false,ultra=isU,canFix=snap.canFix,diag=snap.diag,log=snap.log,skill=snap.skill,
+heart=heart,blood=blood,sleep=slp,coming=com,
+temp=tonumber(string.match(b.TEMPERATURE or "","([%d%.]+)"))or 98.6,
+rate=rM[b.FEVER or "None"]or 0,dirt=dM[b["OPERATION SITE"]or "Clean"]or 0,
+vis=vM[b.VISIBILITY or "Clear"]or 2,bleed=blM[b.BLEEDING or "None"]or 0,
+inc=tonumber(string.match(incT,"^(%d+)"))or 0,needInc=tonumber(string.match(incT,"/%s*(%d+)")),
+broken=isU and(tonumber(string.match(bonesT,"(%d+)%s*broken"))or 0)or nil,
+shattered=isU and(tonumber(string.match(bonesT,"(%d+)%s*shattered"))or 0)or nil,
+}
+end
+track(LocalPlayer:GetAttributeChangedSignal("SurgeryRequest"):Connect(function()
+local req=LocalPlayer:GetAttribute("SurgeryRequest")
+if typeof(req)~="string" then return end
+local gxS,gyS=string.match(req,"^(%-?%d+),(%-?%d+),")
+local gx,gy=tonumber(gxS),tonumber(gyS)
+if not gx or not gy then return end
+surgGx,surgGy=gx,gy
+surgSessionOpen=true;resetSessionVars();lastOpenedAt=os.clock();lastActionAt=os.clock()
+task.spawn(refreshBag)
+if Surg.autoSolve then task.defer(hideSurgUI)end
+end))
+local function fmtInfo(st)
+if not st then return "Pasien: -" end
+local slp=st.heart and "FLAT!" or((st.sleep or 0)>0 and("Slp:" .. st.sleep)or((st.coming or 0)>0 and "Com" or "Awk"))
+local ph=st.fixed and "FIXD" or((st.ultra==false or st.broken==nil)and "B:?" or string.format("B:%d/%d",st.broken or 0,st.shattered or 0))
+return string.format("%s | %s | T:%.0f | V:%d | Inc:%d%s | %s | Sk:%d",
+st.diag~="" and st.diag or "Pasien",slp,st.temp or 98.6,st.vis or 0,
+st.inc or 0,st.needInc and("/" .. st.needInc)or "",ph,math.floor(tonumber(st.skill)or 0))
+end
+local function stopMissing(toolId)
+refreshBag()
+if(surgBackpack[toolId]or 0)>0 then return false end
+local name=(BC and BC.ById and BC.ById[toolId]and BC.ById[toolId].Name)or toolId
+Surg.autoSolve=false;Surg.autoWrench=false;surgSessionOpen=false
+Shared.refreshSurgToggles();Shared.refreshTabBadges()
+Shared.surgStatus("STOK HABIS: " .. name .. " (x0)! Isi tas lalu nyalakan lagi.")
+return true
+end
+local function chooseTool(st)
+if not st or st.result~=nil or st.active==false then return nil,nil,nil end
+local function has(id)return(surgBackpack[id]or 0)>0 end
+if forceToolNext then
+local f=forceToolNext;forceToolNext=nil
+if has(f)then return "TOOL",f,"Dipaksa server -> " .. f end
+return nil,f,"Butuh " .. f .. " (habis)!"
+end
+if st.lab~=nil then labKitDone=(st.lab==true)
+elseif st.log and string.find(string.lower(st.log),"lab",1,true)then labKitDone=false end
+local coma=(BC and BC.Surgery and BC.Surgery.ComaTurns)or 18
+local sleep=st.sleep or 0
+local nearComa=sleep>(coma - 4)
+local safeAnesth=sleep<=(coma - 10)
+local isAsleep=sleep>0
+local resleepCut=(sleep<=1)and safeAnesth
+local blood,temp,rate,dirt,vis,bleed=st.blood or 100,st.temp or 98.6,st.rate or 0,st.dirt or 0,st.vis or 0,st.bleed or 0
+local inc,needInc,broken,shattered=st.inc or 0,st.needInc,st.broken or 0,st.shattered or 0
+local diagDef=st.diag and DiagByName[st.diag]or nil
+local needsUltra=not((st.ultra==true)or(st.broken~=nil))
+local boneRequired=(st.diag=="Unknown" or st.diag=="")or(diagDef and(diagDef.broken or diagDef.shattered))
+local needsFix=true
+if diagDef and diagDef.fix==false then needsFix=false end
+local isFlu=(diagDef and diagDef.flu==true)or(st.diag=="Bird Flu")
+local isFixed,canFix=(st.fixed==true),(st.canFix==true)
+if st.heart~=nil then
+if has("SurgDefib")then return "TOOL","SurgDefib","Jantung berhenti -> Defibrillator" end
+return nil,"SurgDefib","Butuh Surgical Defibrillator (habis)!"
+end
+if vis>=2 then
+if has("SurgSponge")then return "TOOL","SurgSponge","Pandangan tertutup -> Sponge" end
+return nil,"SurgSponge","Butuh Surgical Sponge (habis)!"
+end
+if blood<=35 and not guards.transCap and has("SurgTransfusion")then
+return "TOOL","SurgTransfusion","Pulse kritis -> Transfusion"
+end
+if bleed>=3 then
+if isFixed or inc==0 then
+if has("SurgStitches")then return "TOOL","SurgStitches","Jahit pendarahan -> Stitches" end
+return nil,"SurgStitches","Butuh Surgical Stitches (habis)!"
+elseif has("SurgClamp")then return "TOOL","SurgClamp","Pendarahan Quick! -> Clamp"
+elseif blood<=55 and not guards.transCap and has("SurgTransfusion")then return "TOOL","SurgTransfusion","Darah kritis -> Transfusion" end
+end
+if blood<=55 and(bleed>=2 or(diagDef and diagDef.Id=="HeadInjury"))and not guards.transCap and has("SurgTransfusion")then
+return "TOOL","SurgTransfusion","Pulse Weak -> Transfusion"
+end
+if isFlu then
+if not labKitDone then
+if has("SurgLabKit")then return "TOOL","SurgLabKit","Bird Flu -> Lab Kit" end
+return nil,"SurgLabKit","Butuh Surgical Lab Kit (habis)!"
+end
+if rate>0 or(temp>100.4 and not guards.antiBioCap)then
+if has("SurgAntibiotics")then return "TOOL","SurgAntibiotics","Bird Flu -> Antibiotics" end
+return nil,"SurgAntibiotics","Butuh Surgical Antibiotics (habis)!"
+end
+return nil,nil,"Menunggu Bird Flu selesai..."
+end
+if bleed>=1 and inc==0 and has("SurgStitches")then
+return "TOOL","SurgStitches","Hentikan pendarahan awal -> Stitches"
+end
+if dirt>=2 and not guards.antiSeptCap and has("SurgAntiseptic")then
+return "TOOL","SurgAntiseptic","Area kotor -> Antiseptic"
+end
+if bleed>=2 and inc>0 and has("SurgClamp")then
+return "TOOL","SurgClamp","Perlambat pendarahan -> Clamp"
+end
+if(rate>=2 or temp>=103.0)and(temp>=103.0 or not guards.antiBioCap)then
+if not labKitDone and has("SurgLabKit")then return "TOOL","SurgLabKit","Demam tinggi -> Lab Kit"
+elseif has("SurgAntibiotics")then return "TOOL","SurgAntibiotics","Turunkan demam -> Antibiotics" end
+end
+local readyClose=isFixed or(needsFix==false and(not boneRequired or not needsUltra)and broken==0 and shattered==0 and(needInc==nil or inc>=needInc))
+if readyClose then
+if inc>0 or bleed>0 then
+if has("SurgStitches")then return "TOOL","SurgStitches","Menutup pasien (" .. inc .. " inc) -> Stitches" end
+return nil,"SurgStitches","Butuh Surgical Stitches (habis)!"
+end
+if dirt>=1 and not guards.antiSeptCap and has("SurgAntiseptic")then return "TOOL","SurgAntiseptic","Bersihkan akhir -> Antiseptic" end
+if(rate>=1 or temp>99.5)and not guards.closeAntiBioStop then
+if not labKitDone and has("SurgLabKit")then return "TOOL","SurgLabKit","Lab akhir (T>" .. string.format("%.0f",temp).. ") -> Lab Kit"
+elseif has("SurgAntibiotics")then return "TOOL","SurgAntibiotics","Turunkan suhu akhir -> Antibiotics" end
+end
+if blood<=50 and not guards.transCap and has("SurgTransfusion")then return "TOOL","SurgTransfusion","Kuatkan pulse akhir -> Transfusion" end
+return nil,nil,"Menunggu operasi selesai..."
+end
+if needsUltra then
+if has("SurgUltrasound")then return "TOOL","SurgUltrasound","Cek dalam -> Ultrasound" end
+if boneRequired then return nil,"SurgUltrasound","Butuh Surgical Ultrasound (habis)!" end
+end
+if shattered>0 then
+if inc==0 then
+if dirt>=1 and not guards.antiSeptCap and has("SurgAntiseptic")then return "TOOL","SurgAntiseptic","Sterilisasi sebelum sayat -> Antiseptic" end
+if(not isAsleep or resleepCut)and not nearComa and has("SurgAnesthetic")then return "TOOL","SurgAnesthetic","Bius sebelum sayatan -> Anesthetic" end
+if not isAsleep then
+if nearComa then return nil,nil,"Near coma, menunggu..." end
+return nil,"SurgAnesthetic","Butuh Surgical Anesthetic (habis)!"
+end
+if has("SurgScalpel")then return "TOOL","SurgScalpel","Sayatan untuk Pins -> Scalpel" end
+return nil,"SurgScalpel","Butuh Surgical Scalpel (habis)!"
+else
+if(not isAsleep or resleepCut)and not nearComa and has("SurgAnesthetic")then
+return "TOOL","SurgAnesthetic","Jaga pasien tidur (Pins) -> Anesthetic"
+end
+if has("SurgPins")then return "TOOL","SurgPins","Tulang hancur (" .. shattered .. ") -> Pins" end
+return nil,"SurgPins","Butuh Surgical Pins (habis)!"
+end
+end
+if broken>0 then
+if inc>0 and(not isAsleep or resleepCut)and not nearComa and has("SurgAnesthetic")then
+return "TOOL","SurgAnesthetic","Jaga pasien tidur (Splint) -> Anesthetic"
+end
+if has("SurgSplint")then return "TOOL","SurgSplint","Tulang patah (" .. broken .. ") -> Splint" end
+return nil,"SurgSplint","Butuh Surgical Splint (habis)!"
+end
+if needInc~=nil and inc<needInc then
+if dirt>=1 and not guards.antiSeptCap and has("SurgAntiseptic")then return "TOOL","SurgAntiseptic","Sterilisasi sebelum sayat -> Antiseptic" end
+if(not isAsleep or resleepCut)and not nearComa and has("SurgAnesthetic")then return "TOOL","SurgAnesthetic","Bius sebelum sayatan -> Anesthetic" end
+if not isAsleep then
+if nearComa then return nil,nil,"Near coma, menunggu..." end
+return nil,"SurgAnesthetic","Butuh Surgical Anesthetic (habis)!"
+end
+if has("SurgScalpel")then return "TOOL","SurgScalpel",string.format("Sayatan (%d/%d) -> Scalpel",inc,needInc)end
+return nil,"SurgScalpel","Butuh Surgical Scalpel (habis)!"
+end
+if not canFix or guards.preFixOps<6 then
+if dirt>=1 and not guards.antiSeptCap and has("SurgAntiseptic")then
+return "TOOL","SurgAntiseptic","Hijaukan Site -> Antiseptic"
+end
+if(rate>=1 or temp>100.4)and not guards.antiBioCap then
+if not labKitDone and has("SurgLabKit")then return "TOOL","SurgLabKit","Hijaukan Fever -> Lab Kit"
+elseif has("SurgAntibiotics")then return "TOOL","SurgAntibiotics","Hijaukan Temp/Fever -> Antibiotics" end
+end
+if bleed>=1 and inc==0 and has("SurgStitches")then
+return "TOOL","SurgStitches","Hijaukan Bleeding -> Stitches"
+end
+if blood<=65 and not guards.transCap and has("SurgTransfusion")then
+return "TOOL","SurgTransfusion","Hijaukan Pulse -> Transfusion"
+end
+if inc>(needInc or 0)and has("SurgStitches")then
+return "TOOL","SurgStitches","Tutup sayatan berlebih -> Stitches"
+end
+end
+if(not isAsleep or(sleep<=1 and safeAnesth))and not nearComa and has("SurgAnesthetic")then
+return "TOOL","SurgAnesthetic","Hijaukan Status (tidur) -> Anesthetic"
+end
+if canFix then
+return "FIX",nil,"Semua siap/hijau -> FIX IT!"
+end
+return nil,nil,"Menunggu kondisi siap..."
+end
+local function handleResult(st)
+if not st or(st.result==nil and st.active~=false)then return false end
+if not countedResult then
+countedResult=true
+if st.result=="success" then
+surgStats.success+=1;Shared.surgStatus("Operasi SUKSES! (Skill " .. tostring(math.floor(tonumber(st.skill)or 0)).. "/100)")
+else
+surgStats.fail+=1;Shared.surgStatus("Operasi GAGAL: " .. tostring(st.log or "Selesai"))
+end
+Shared.updateSurgStats()
+end
+surgSessionOpen=false;surgState=nil
+if Surg.autoClose then hideSurgUI()end
+return true
+end
+local function findSurgE()
+if not(BC and WG)then return nil end
+local hrp=LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+if not hrp then return nil end
+local cx,cy=BC.WorldToCell(hrp.Position.X,hrp.Position.Y)
+local d=(LocalPlayer:GetAttribute("Facing2DLocal")==-1)and -1 or 1
+for _,off in ipairs({{d,0},{-d,0},{0,0},{0,1},{0,-1},{d,1},{d,-1}})do
+local tx,ty=cx+off[1],cy+off[2]
+if BC.InBounds(tx,ty)and WG.get(tx,ty,false)=="SurgE" then return tx,ty end
+end
+return nil
+end
+task.spawn(function()
+while alive do
+if Surg.autoSolve or Surg.autoWrench then
+task.wait(0.06)
+local now=os.clock()
+if not surgSessionOpen then
+local snap=readUISnap(false)
+local req=snap and LocalPlayer:GetAttribute("SurgeryRequest")
+if typeof(req)=="string" then
+local gxS,gyS=string.match(req,"^(%-?%d+),(%-?%d+),")
+if gxS and gyS then
+surgGx,surgGy=tonumber(gxS),tonumber(gyS)
+surgState=snapToState(snap)
+if surgState then surgSessionOpen=true;countedResult=false;refreshBag()end
+end
+end
+end
+if surgSessionOpen and Surg.autoSolve then
+hideSurgUI()
+if not surgState then
+local snap=readUISnap(true)
+if snap then
+local parsed=snapToState(snap)
+if parsed then surgState=parsed;Shared.surgInfo(fmtInfo(surgState))
+elseif snap.log~="" and snap.log~="Preparing the operating table..." then Shared.surgStatus(snap.log);surgSessionOpen=false
+elseif(now - lastOpenedAt)>2.5 then Shared.surgStatus("Timeout meja operasi");surgSessionOpen=false
+else Shared.surgStatus("Menyiapkan meja operasi...")end
+elseif(now - lastOpenedAt)>2.0 then surgSessionOpen=false end
+elseif surgState.result~=nil or surgState.active==false then
+handleResult(surgState)
+elseif(now - lastActionAt)>=Surg.delay then
+local kind,tid,reason=chooseTool(surgState)
+if kind=="FIX" or(kind=="TOOL" and tid)then
+if not SA then Shared.surgStatus("SurgeryAction tidak ada");surgSessionOpen=false
+else
+local prevSt=surgState
+Shared.surgStatus(reason)
+local ok,res=pcall(function()
+if kind=="FIX" then return SA:InvokeServer("Fix",surgGx,surgGy)end
+return SA:InvokeServer("Tool",surgGx,surgGy,tid)
+end)
+lastActionAt=os.clock()
+if ok and typeof(res)=="table" then
+if res.state then surgState=res.state;Shared.surgInfo(fmtInfo(surgState))end
+local low=string.lower(tostring((res.state and res.state.log)or res.message or ""))
+if string.find(low,"slow",1,true)then
+Shared.surgStatus("Slow down doctor, jeda sebentar...");lastActionAt=os.clock()+0.7;task.wait(0.7)
+elseif res.ok then
+failStreak=0;surgStats.actions+=1;Shared.updateSurgStats()
+if prevSt and prevSt.canFix and kind=="TOOL" then guards.preFixOps+=1 end
+if not string.find(low,"fail",1,true)then
+local key=kind=="FIX" and "FIX" or tid
+guards.sameCount=(guards.sameTool==key)and(guards.sameCount+1)or 1
+guards.sameTool=key
+if prevSt and res.state then
+if tid=="SurgAntibiotics" then
+local newT,oldT=res.state.temp or 0,prevSt.temp or 0
+local newR,oldR=res.state.rate or 0,prevSt.rate or 0
+local isFluDiag=(prevSt.diag=="Bird Flu")
+if prevSt.fixed or(prevSt.inc==0 and(prevSt.broken or 0)==0 and(prevSt.shattered or 0)==0)then
+if newT<=99.5 and newR==0 then
+guards.closeAntiBioStop=true
+elseif newR>=oldR and newT>=oldT then
+guards.closeAntiNoDrop+=1
+if guards.closeAntiNoDrop>=2 then guards.closeAntiBioStop=true end
+else
+guards.closeAntiNoDrop=0
+end
+elseif(newR>=oldR and newT>=oldT)or(not isFluDiag and newT<=99.5 and newR>=oldR)then
+guards.antiBioNoDrop+=1
+if(not isFluDiag and newT<=99.5)or guards.antiBioNoDrop>=2 then guards.antiBioCap=true end
+else
+guards.antiBioNoDrop=0
+end
+end
+if tid=="SurgAntiseptic" and(res.state.dirt or 0)>=(prevSt.dirt or 0)and guards.sameCount>=2 then guards.antiSeptCap=true end
+if tid=="SurgTransfusion" and(res.state.blood or 0)<=(prevSt.blood or 0)and guards.sameCount>=2 then guards.transCap=true end
+end
+if kind=="FIX" and res.state and not res.state.fixed and res.state.log then Shared.surgStatus("FIX: " .. tostring(res.state.log))end
+if tid=="SurgLabKit" and(res.state==nil or res.state.lab~=false)then labKitDone=true end
+end
+if kind=="TOOL" and tid and surgBackpack[tid]then surgBackpack[tid]=math.max(0,surgBackpack[tid]- 1)end
+if surgState and(surgState.result~=nil or surgState.active==false)then handleResult(surgState)end
+else
+failStreak+=1;local msg=tostring(res.message or "Aksi ditolak");local mLow=string.lower(msg);refreshBag()
+local reqMap={
+{"sponge","SurgSponge"},{"lab","SurgLabKit"},{"ultrasound","SurgUltrasound"},
+{"antiseptic","SurgAntiseptic"},{"antibiotic","SurgAntibiotics"},{"anesthetic","SurgAnesthetic"},
+{"stitch","SurgStitches"},{"splint","SurgSplint"},{"pin","SurgPins"},
+{"scalpel","SurgScalpel"},{"defib","SurgDefib"},{"transfusion","SurgTransfusion"},{"clamp","SurgClamp"},
+}
+local matchedTool
+for _,p in ipairs(reqMap)do
+if string.find(mLow,p[1],1,true)then matchedTool=p[2];break end
+end
+if matchedTool then
+if matchedTool=="SurgLabKit" then labKitDone=false end
+if(surgBackpack[matchedTool]or 0)>0 then forceToolNext=matchedTool;failStreak=0;Shared.surgStatus("Server minta: " .. matchedTool)
+else stopMissing(matchedTool)end
+else
+Shared.surgStatus(msg)
+if failStreak>=5 then surgSessionOpen=false;surgState=nil else task.wait(0.45)end
+end
+end
+else
+failStreak+=1;Shared.surgStatus("Gagal hubungi SurgeryAction")
+if failStreak>=4 then surgSessionOpen=false;surgState=nil else task.wait(0.45)end
+end
+end
+elseif tid and reason and string.find(reason,"habis",1,true)then
+if not stopMissing(tid)then Shared.surgStatus("Refresh tas...")end
+task.wait(0.25)
+elseif reason then Shared.surgStatus(reason);task.wait(0.25)end
+end
+elseif not surgSessionOpen and Surg.autoWrench and not(BP.autoBreak or BP.autoPlace)and(now - lastWrenchAt)>=1.1 then
+local tx,ty=findSurgE()
+if tx and ty then
+lastWrenchAt=now;refreshBag();Shared.surgStatus("Membuka Surg-E...")
+if SA then
+local ok,res=pcall(function()return SA:InvokeServer("Start",tx,ty)end)
+if ok and typeof(res)=="table" then
+if res.ok and res.state then
+surgGx,surgGy=tx,ty;resetSessionVars();surgState=res.state;surgSessionOpen=true
+labKitDone=(res.state.lab==true);lastOpenedAt=os.clock();lastActionAt=os.clock()
+Shared.surgInfo(fmtInfo(surgState));Shared.surgStatus("Surg-E siap...")
+else Shared.surgStatus(tostring(res.message or "Surg-E cooldown/malpractice"));task.wait(0.6)end
+end
+elseif Shared.ensureWrenchTool and Shared.ensureWrenchTool()then
+local okAim,pos=Shared.aimAt(tx,ty)
+if okAim then Input.sendMouseRaw(true,pos.X,pos.Y);task.wait(0.05);Input.sendMouseRaw(false,pos.X,pos.Y)end
+end
+else Shared.surgStatus("Berdiri di dekat Surg-E (jarak 1 tile)")end
+elseif not surgSessionOpen then Shared.surgStatus("Menunggu Wrench pasien / Surg-E...")end
+else task.wait(0.15)end
+end
+end)
+function Shared.onSurgSolveToggle(on)if not on then surgSessionOpen=false;resetSessionVars()end end
+function Shared.setSurgDelay(v)
+Surg.delay=math.clamp(math.floor(v*20+0.5)/20,0.25,1.50)
+if Shared.surgDelayLabel then Shared.surgDelayLabel.Text=string.format("%.2fs",Surg.delay)end
+end
+table.insert(CleanupList,function()surgSessionOpen=false end)
+end
 do
- local VU
- pcall(function() VU = game:GetService("VirtualUser") end)
-
- local function pokeAfk()
-  if not Misc.antiAfk then return end
-  local ok = pcall(function()
-   if VU then
-    VU:CaptureController()
-    VU:ClickButton2(Vector2.new())
-   else
-    local c = Input.screenCenter()
-    Input.moveMouse(c.X + 1, c.Y)
-    Input.moveMouse(c.X, c.Y)
-   end
-  end)
-  if ok then
-   Misc.afkCount += 1
-   if Shared.afkSubLabel then
-    Shared.afkSubLabel.Text = "Anti-AFK (" .. Misc.afkCount .. "x)"
-   end
-  end
- end
-
- track(LocalPlayer.Idled:Connect(function()
-  if alive and Misc.antiAfk then pokeAfk() end
- end))
-
- task.spawn(function()
-  local lastPoke = os.clock()
-  while alive do
-   task.wait(15)
-   if Misc.antiAfk and (os.clock() - lastPoke) >= 480 then
-    lastPoke = os.clock()
-    pokeAfk()
-   end
-  end
- end)
+local VU
+pcall(function()VU=game:GetService("VirtualUser")end)
+local function pokeAfk()
+if not Misc.antiAfk then return end
+local ok=pcall(function()
+if VU then
+VU:CaptureController()
+VU:ClickButton2(Vector2.new())
+else
+local c=Input.screenCenter()
+Input.moveMouse(c.X+1,c.Y)
+Input.moveMouse(c.X,c.Y)
 end
-
-------------------------------------------------------------
--- 5c. ENGINE E: AUTO CLEAR WORLD & AUTO DIRT FARM (Jalan Normal) - FIXED + SPEED OPTIMIZED
-------------------------------------------------------------
+end)
+if ok then
+Misc.afkCount+=1
+if Shared.afkSubLabel then
+Shared.afkSubLabel.Text="Anti-AFK (" .. Misc.afkCount .. "x)"
+end
+end
+end
+track(LocalPlayer.Idled:Connect(function()
+if alive and Misc.antiAfk then pokeAfk()end
+end))
+task.spawn(function()
+local lastPoke=os.clock()
+while alive do
+task.wait(15)
+if Misc.antiAfk and(os.clock()- lastPoke)>=480 then
+lastPoke=os.clock()
+pokeAfk()
+end
+end
+end)
+end
 do
- local BC, WG, BA, BGet, BSync = Mods.BlockConfig, Mods.WorldGrid, Mods.BlockAction, Mods.BackpackGet, Mods.BackpackSync
- local W_W = (BC and BC.Width) or 100
- local W_H = (BC and BC.Height) or 60
- local MAX_X, MAX_Y = W_W - 1, W_H - 1
- local BEDROCK_TOP = (BC and BC.BedrockTop) or 5
-
- -- ========== SPEED CONFIGURATION ==========
- -- Ubah nilai ini untuk adjust kecepatan (lebih rendah = lebih cepat, tapi riskier)
- local SpeedConfig = {
-  -- Clear World
-  clearScanInterval = 0.15,      -- Interval scan ulang (default 0.3)
-  clearHitCdMin = 0.05,          -- Minimum hit cooldown (default 0.06)
-  clearStuckTimeout = 2.0,       -- Timeout stuck sebelum skip tile (default 3.5)
-  clearSkipDuration = 15,        -- Durasi skip tile (default 20)
-  clearVerifyDelay = 0.1,        -- Delay verifikasi block hancur (default 0.18)
-  clearSweepBonus = 20,          -- Bonus score arah sweep (default 12)
-
-  -- Dirt Farm
-  dirtPlaceCd = 0.08,            -- Cooldown place dirt (default 0.13)
-  dirtHitCd = 0.12,              -- Cooldown hit temp step (default 0.21)
-  dirtJumpCd = 0.25,             -- Cooldown lompat (default 0.38)
-  dirtStuckCheckInterval = 0.2,  -- Interval cek stuck (default 0.3)
-  dirtStuckThreshold = 0.15,     -- Threshold gerakan stuck (default 0.2)
-  dirtWalkTolerance = 2.0,       -- Toleransi kedekatan target (default 2.5)
-
-  -- General
-  maxTargetsPerCycle = 3,        -- Max target break per cycle (turbo mode)
- }
- -- ===========================================
-
- -- FIX: ClearSet diperluas untuk include semua blok yang mau di-clear (Cave bg, Dirt, Rock, Lava, dll)
- local ClearSet = { Dirt = true, Rock = true, Lava = true, CaveBackground = true, DirtBackground = true }
- if BC and BC.ById then
-  for id, def in pairs(BC.ById) do
-   if typeof(def) == "table" and not def.Lock and not def.IsSeed and not def.Door and not def.Vending then
-    local lid = string.lower(tostring(id))
-    local lname = string.lower(tostring(def.Name or ""))
-    -- Foreground: Dirt, Rock, Lava
-    if lid == "dirt" or lid == "rock" or lid == "lava" then
-     ClearSet[id] = true
-    -- Background: Cave backgrounds, Dirt walls, dll
-    elseif def.Layer == "Back" and (string.find(lid, "cave", 1, true) or string.find(lname, "cave", 1, true) or lid == "dirtbg" or lid == "dirtwall" or lname == "dirt background" or lid == "cavebackground" or string.find(lid, "bg", 1, true)) then
-     ClearSet[id] = true
-    end
-   end
-  end
- end
-
- local dirtCount, lastBagSync = 0, 0
- local function syncDirtBag(force)
-  if not BGet then return end
-  if not force and (os.clock() - lastBagSync) < 3.0 then return end
-  lastBagSync = os.clock()
-  local ok, data = pcall(function() return BGet:InvokeServer() end)
-  if ok and typeof(data) == "table" then dirtCount = tonumber(data.Dirt) or 0 end
- end
- if BSync then track(BSync.OnClientEvent:Connect(function(d) if typeof(d) == "table" then dirtCount = tonumber(d.Dirt) or 0 end end)) end
-
- local function getRange()
-  local base = (BC and BC.ActionRange) or 2
-  return math.clamp(base + math.clamp(tonumber(LocalPlayer:GetAttribute("HitRangeBonus")) or 0, 0, 3), 1, 5)
- end
- local function isSolidAt(gx, gy)
-  if not (BC and WG and BC.InBounds(gx, gy)) then return true end
-  local fg = WG.get(gx, gy, false)
-  if not fg then return false end
-  local def = BC.ById and BC.ById[fg]
-  if def and (def.Walkthrough or def.Solid == false) then return false end
-  return true
- end
- local function cellClearKind(gx, gy)
-  if not (BC and WG and BC.InBounds(gx, gy)) then return nil end
-  local fg = WG.get(gx, gy, false)
-  if fg ~= nil then
-   return ClearSet[fg] and fg or nil
-  end
-  local bg = WG.get(gx, gy, true)
-  if bg ~= nil and ClearSet[bg] then return bg end
-  return nil
- end
-
- local lastJump, lastWalkX, stuckCheckAt, sweepDir, farmDir = 0, nil, 0, 1, 1
- local skipUntil, lastGoalKey, goalStuckAt = {}, nil, 0
- local tempStep, lastHitW, lastPlaceW, lastClearScan, clearCache = nil, 0, 0, 0, { rem = 0, maxY = -1, gx = nil, gy = nil }
- local heldMoveKey = nil
-
- local function setWalkDir(dir)
-  if UserInputService:GetFocusedTextBox() then dir = 0 end
-  local want = (dir == 1 and Enum.KeyCode.D) or (dir == -1 and Enum.KeyCode.A) or nil
-  if heldMoveKey ~= want then
-   if heldMoveKey then Input.sendKey(false, heldMoveKey) end
-   heldMoveKey = want
-   if heldMoveKey then Input.sendKey(true, heldMoveKey) end
-  end
- end
-
- local function triggerJump(hum)
-  if UserInputService:GetFocusedTextBox() then return end
-  local now = os.clock()
-  if (now - lastJump) < SpeedConfig.dirtJumpCd then return end
-  lastJump = now
-  if hum then hum.Jump = true end
-  task.spawn(function()
-   Input.sendKey(true, Enum.KeyCode.Space)
-   task.wait(0.1)
-   Input.sendKey(false, Enum.KeyCode.Space)
-  end)
- end
-
- local function stopWalk()
-  setWalkDir(0)
-  Input.sendKey(false, Enum.KeyCode.Space)
-  local ch = LocalPlayer.Character
-  local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-  if hum then hum:Move(Vector3.zero, false) end
- end
-
- -- FIX: walkToward diperbaiki untuk handle stuck better & avoid infinite loops
- local function walkToward(tx, ty, avoidLava, breakClearFront)
-  local ch = LocalPlayer.Character
-  local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-  local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-  if not (BC and hrp and hum) then return false end
-  if UserInputService:GetFocusedTextBox() then stopWalk(); return false end
-  local now = os.clock()
-  local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
-  local tw = BC.CellToWorld(tx, ty)
-  local dxW = tw.X - hrp.Position.X
-
-  -- FIX: Toleransi kedekatan dari config
-  if math.abs(dxW) <= SpeedConfig.dirtWalkTolerance then
-   setWalkDir(0)
-   hum:Move(Vector3.zero, false)
-   if ty > py then triggerJump(hum) end
-   return true
-  end
-  local dir = (dxW > 0) and 1 or -1
-  if avoidLava and WG then
-   if WG.get(px + dir, py, false) == "Lava" or WG.get(px + dir, py - 1, false) == "Lava" then
-    setWalkDir(0)
-    hum:Move(Vector3.zero, false)
-    return false
-   end
-  end
-  setWalkDir(dir)
-  hum:Move(Vector3.new(dir, 0, 0), false)
-  LocalPlayer:SetAttribute("Facing2DLocal", dir)
-
-  local aheadBlk = WG and WG.get(px + dir, py, false)
-  local aheadSolid = isSolidAt(px + dir, py)
-  local shouldJump = false
-  if aheadSolid then
-   if not (breakClearFront and aheadBlk and ClearSet[aheadBlk]) then shouldJump = true end
-  elseif ty > py and math.abs(px - tx) <= 3 then
-   shouldJump = true
-  end
-
-  -- FIX: Stuck detection dari config
-  if lastWalkX == nil then lastWalkX = hrp.Position.X; stuckCheckAt = now
-  elseif (now - stuckCheckAt) >= SpeedConfig.dirtStuckCheckInterval then
-   if math.abs(hrp.Position.X - lastWalkX) < SpeedConfig.dirtStuckThreshold then shouldJump = true end
-   lastWalkX = hrp.Position.X; stuckCheckAt = now
-  end
-  if shouldJump then triggerJump(hum) end
-  return false
- end
-
- -- FIX: scanClearWorld sekarang scan lebih efisien dan handle edge cases
- local function scanClearWorld(px, py)
-  local now = os.clock()
-  local rem, maxY = 0, -1
-  local rowCells = {}
-  -- Scan dari atas ke bawah (Y tinggi ke rendah) untuk prioritas clear atas dulu
-  for y = MAX_Y, 0, -1 do
-   for x = 0, MAX_X do
-    if BC.InBounds(x, y) then
-     local sk = skipUntil[x .. "," .. y]
-     if not (sk and now < sk) and cellClearKind(x, y) then
-      rem += 1
-      if maxY < 0 then maxY = y end
-      if y >= maxY - 1 then table.insert(rowCells, { x = x, y = y }) end
-     end
-    end
-   end
-  end
-  local gx, gy, bestScore = nil, nil, -1e9
-  if #rowCells > 0 then
-   for _, c in ipairs(rowCells) do
-    local d = math.abs(c.x - px)
-    local sameDir = ((c.x - px) * sweepDir >= 0) and 100 or 0
-    -- Prioritaskan Y tertinggi (maxY) dan arah sweep
-    local sc = (c.y == maxY and 500 or 0) + sameDir - d
-    if sc > bestScore then bestScore = sc; gx = c.x; gy = c.y end
-   end
-   if gx and ((gx - px) * sweepDir < 0) then sweepDir = -sweepDir end
-  end
-  clearCache = { rem = rem, maxY = maxY, gx = gx, gy = gy }
-  lastClearScan = now
- end
-
- local function clearWorldStep()
-  if not (BC and WG and BA) then Shared.worldStatus("Modul belum siap"); return end
-  local ch = LocalPlayer.Character
-  local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-  if not hrp then return end
-  local now = os.clock()
-  local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
-  local range = getRange()
-
-  -- SPEED: Scan interval dari config
-  if (now - lastClearScan) >= SpeedConfig.clearScanInterval or not (clearCache.gx and cellClearKind(clearCache.gx, clearCache.gy)) then
-   scanClearWorld(px, py)
-  end
-  if clearCache.rem == 0 then
-   stopWalk(); WorldCfg.autoClear = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   Shared.worldInfo("Sisa: 0 tile")
-   Shared.worldStatus("Clear World SELESAI! Cave/Dirt/Rock/Lava bersih.")
-   return
-  end
-
-  Shared.worldInfo(string.format("Sisa: %d tile | Top Y=%d | Pos (%d,%d)", clearCache.rem, clearCache.maxY, px, py))
-
-  -- FIX: Cari target dalam jangkauan, prioritaskan yang dekat & di atas
-  local best, bestScore = nil, -1e9
-  for dy = range, -range, -1 do
-   for dx = -range, range do
-    local tx, ty = px + dx, py + dy
-    if BC.InBounds(tx, ty) then
-     local kind = cellClearKind(tx, ty)
-     if kind then
-      local sk = skipUntil[tx .. "," .. ty]
-      if not (sk and now < sk) then
-       local isLava = (kind == "Lava")
-       -- FIX: Allow level logic diperbaiki - prioritaskan yang dekat player & lava
-       local allowLevel = isLava or (ty >= clearCache.maxY) or (ty >= py - 1)
-       if allowLevel then
-        local sc = (isLava and 2000 or 0) + (ty >= py and 400 or 0) + ty * 8 - math.abs(dx) * 3 - math.abs(dy) * 2
-        if (tx - px) * sweepDir >= 0 then sc += 12 end
-        if tx == px + sweepDir and (ty == py or ty == py + 1) then sc += 600 end
-        if sc > bestScore then bestScore = sc; best = { x = tx, y = ty, kind = kind } end
-       end
-      end
-     end
-    end
-   end
-  end
-
-  local hitCd = math.max(SpeedConfig.clearHitCdMin, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.005)
-  if best then
-   if (now - lastHitW) >= hitCd then
-    lastHitW = now
-    local beforeKind = best.kind
-    BA:FireServer("Hit", best.x, best.y)
-    Shared.worldStatus(string.format("Clear (%d,%d): %s", best.x, best.y, tostring(beforeKind)))
-    task.delay(SpeedConfig.clearVerifyDelay, function()
-     if alive and cellClearKind(best.x, best.y) ~= beforeKind then
-      worldStats.cleared += 1; Shared.updateWorldStats()
-     end
-    end)
-   end
-  end
-
-  -- FIX: Gerak ke target dengan logic yang lebih robust
-  if clearCache.gx and clearCache.gy then
-   local gKey = clearCache.gx .. "," .. clearCache.gy
-   if gKey ~= lastGoalKey then lastGoalKey = gKey; goalStuckAt = now
-   -- SPEED: Timeout stuck & skip duration dari config
-   elseif (now - goalStuckAt) > SpeedConfig.clearStuckTimeout and clearCache.gy > py + 1 then
-    skipUntil[gKey] = now + SpeedConfig.clearSkipDuration
-    clearCache.gx = nil
-    Shared.worldStatus("Lewati tile tinggi (" .. gKey .. "), cari jalur lain...")
-    return
-   end
-   -- FIX: Jalan jika target tidak di sebelah kiri/kanan immediate atau beda Y
-   if (not best) or math.abs(clearCache.gx - px) > 1 or clearCache.gy ~= py then
-    walkToward(clearCache.gx, clearCache.gy, true, true)
-   else
-    stopWalk()
-   end
-  end
- end
-
- -- FIX: findNextFarmRow sekarang cari baris kosong paling bawah yang bisa dijangkau
- local function findNextFarmRow(minX, maxX)
-  local maxPlatY = math.min(55, MAX_Y - 2)
-  -- Cari dari atas ke bawah (Y tinggi ke rendah) untuk platform paling atas yang kosong
-  for y = maxPlatY, BEDROCK_TOP, -2 do
-   local hasEmpty = false
-   for x = minX, maxX do
-    if BC.InBounds(x, y) and WG.get(x, y, false) == nil then
-     hasEmpty = true
-     break
-    end
-   end
-   if hasEmpty then return y end
-  end
-  return nil
- end
-
- local function dirtFarmStep()
-  if not (BC and WG and BA) then Shared.worldStatus("Modul belum siap"); return end
-  local ch = LocalPlayer.Character
-  local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
-  if not hrp then return end
-  syncDirtBag(false)
-  if dirtCount <= 0 then
-   syncDirtBag(true)
-   if dirtCount <= 0 then
-    stopWalk(); WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-    Shared.worldStatus("Dirt di tas habis (x0)! Ambil Dirt lalu nyalakan lagi.")
-    return
-   end
-  end
-
-  local now = os.clock()
-  local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
-  local range = getRange()
-  local minX = WorldCfg.leaveMargin and 1 or 0
-  local maxX = WorldCfg.leaveMargin and (MAX_X - 1) or MAX_X
-
-  local curRow = findNextFarmRow(minX, maxX)
-  if not curRow then
-   stopWalk(); WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   Shared.worldInfo("Platform Dirt Y=" .. BEDROCK_TOP .. "..55 selesai!")
-   Shared.worldStatus("Auto Dirt Farm SELESAI!")
-   return
-  end
-
-  Shared.worldInfo(string.format("Platform Y=%d | Dirt tas: %d | Pos (%d,%d)", curRow, dirtCount, px, py))
-
-  -- FIX: Bersihkan pijakan sementara kalau sudah naik di atas curRow
-  if tempStep and py >= curRow + 1 and math.abs(tempStep.x - px) <= range and math.abs(tempStep.y - py) <= range then
-   local fgT = WG.get(tempStep.x, tempStep.y, false)
-   if fgT == "Dirt" then
-    if (now - lastHitW) >= SpeedConfig.dirtHitCd then lastHitW = now; BA:FireServer("Hit", tempStep.x, tempStep.y) end
-    Shared.worldStatus("Hapus pijakan naik sementara...")
-    return
-   else
-    tempStep = nil
-   end
-  end
-
-  -- 1. Posisi player terlalu tinggi di atas curRow -> cari jalur turun (pinggir / lubang)
-  if py > curRow + 1 then
-   local dropX, bestD = nil, 1e9
-   for x = 0, MAX_X do
-    if BC.InBounds(x, py - 1) and WG.get(x, py - 1, false) == nil then
-     local d = math.abs(x - px)
-     if d < bestD then bestD = d; dropX = x end
-    end
-   end
-   if dropX then
-    Shared.worldStatus("Turun ke platform Y=" .. curRow .. "...")
-    walkToward(dropX, curRow + 1, true, false)
-   elseif ((py - 1) % 2 == 0) and ClearSet[WG.get(px, py - 1, false) or ""] then
-    if (now - lastHitW) >= 0.21 then lastHitW = now; BA:FireServer("Hit", px, py - 1) end
-    Shared.worldStatus("Buka jalur turun...")
-   else
-    Shared.worldStatus("Turun manual ke Y=" .. (curRow + 1) .. " (terhalang lantai)")
-    stopWalk()
-   end
-   return
-  end
-
-  -- 2. Posisi player di bawah curRow: naik bertahap
-  if py < curRow or (py == curRow and curRow > BEDROCK_TOP) then
-   local hum = ch:FindFirstChildOfClass("Humanoid")
-   local d = (px <= minX + 1 and 1) or (px >= maxX - 1 and -1) or farmDir
-   if py == curRow - 1 then
-    local sx = math.clamp(px + d, minX, maxX)
-    -- FIX: Cek apakah bisa tempatin di depan & tidak ada blok di atas
-    if WG.get(sx, curRow - 1, false) == nil and WG.get(sx, curRow, false) == nil then
-     if (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
-      lastPlaceW = now
-      BA:FireServer("Place", sx, curRow - 1, "Dirt")
-      tempStep = { x = sx, y = curRow - 1 }
-      dirtCount = math.max(0, dirtCount - 1); worldStats.dirtPlaced += 1; Shared.updateWorldStats()
-      Shared.worldStatus("Pasang tangga naik sementara...")
-     end
-    else
-     walkToward(sx, curRow, true, false)
-     triggerJump(hum)
-     Shared.worldStatus("Naik ke tangga sementara...")
-    end
-    return
-   elseif py == curRow then
-    local sx = math.clamp(px + d, minX, maxX)
-    if WG.get(sx, curRow, false) == nil and (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
-     lastPlaceW = now
-     BA:FireServer("Place", sx, curRow, "Dirt")
-     dirtCount = math.max(0, dirtCount - 1); worldStats.dirtPlaced += 1; Shared.updateWorldStats()
-     Shared.worldStatus("Naik & pasang awal Y=" .. curRow)
-    else
-     walkToward(sx, curRow + 1, true, false)
-     triggerJump(hum)
-    end
-    return
-   else
-    triggerJump(hum)
-    Shared.worldStatus("Naik menuju Y=" .. curRow .. "...")
-    return
-   end
-  end
-
-  -- 3. Berdiri tepat di Y = curRow + 1: pasang Dirt jembatan sambil jalan!
-  local targetX, bestD = nil, 1e9
-  for x = minX, maxX do
-   if BC.InBounds(x, curRow) and WG.get(x, curRow, false) == nil then
-    local sc = math.abs(x - px) - (((x - px) * farmDir >= 0) and 150 or 0)
-    if sc < bestD then bestD = sc; targetX = x end
-   end
-  end
-  if not targetX then return end
-  if (targetX - px) * farmDir < 0 then farmDir = -farmDir end
-
-  -- FIX: Cari slot kosong terdekat dengan prioritas yang lebih smart
-  local dir = (targetX >= px) and 1 or -1
-  local placeCandidates = { px + dir, px + 2 * dir, px, px - dir, px - 2 * dir }
-  local placedNow = false
-  for _, gx in ipairs(placeCandidates) do
-   if gx >= minX and gx <= maxX and math.abs(gx - px) <= range and BC.InBounds(gx, curRow) and WG.get(gx, curRow, false) == nil then
-    if (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
-     lastPlaceW = now
-     BA:FireServer("Place", gx, curRow, "Dirt")
-     dirtCount = math.max(0, dirtCount - 1); worldStats.dirtPlaced += 1; Shared.updateWorldStats()
-     Shared.worldStatus(string.format("Pasang Dirt (%d,%d)", gx, curRow))
-    end
-    placedNow = true
-    break
-   end
-  end
-
-  -- FIX: Logic aheadFloorEmpty diperbaiki - jangan stop kalau baru nge-place
-  local aheadFloorEmpty = (curRow > BEDROCK_TOP) and (px + dir >= minX and px + dir <= maxX) and (WG.get(px + dir, curRow, false) == nil)
-  -- Hanya stop kalau floor di depan kosong DAN belum nge-place kali ini
-  if aheadFloorEmpty and not placedNow then
-   stopWalk()
-  else
-   walkToward(targetX, curRow + 1, true, false)
-  end
- end
-
- task.spawn(function()
-  while alive do
-   if WorldCfg.autoClear then
-    if WorldCfg.autoDirtFarm then WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges() end
-    RunService.Heartbeat:Wait()
-    local ok, err = pcall(clearWorldStep)
-    if not ok then stopWalk(); Shared.worldStatus("Error Clear: " .. tostring(err)); task.wait(0.5) end
-   elseif WorldCfg.autoDirtFarm then
-    RunService.Heartbeat:Wait()
-    local ok, err = pcall(dirtFarmStep)
-    if not ok then stopWalk(); Shared.worldStatus("Error Dirt Farm: " .. tostring(err)); task.wait(0.5) end
-   else
-    if lastWalkX ~= nil then lastWalkX = nil; stopWalk() end
-    task.wait(0.15)
-   end
-  end
- end)
-
- function Shared.onClearToggle(on)
-  if on then
-   WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   table.clear(skipUntil); lastClearScan = 0; lastGoalKey = nil; sweepDir = 1
-  else
-   stopWalk(); Shared.worldStatus("Auto Clear dimatikan")
-  end
- end
- function Shared.onDirtFarmToggle(on)
-  if on then
-   WorldCfg.autoClear = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   tempStep = nil; farmDir = 1; syncDirtBag(true)
-  else
-   stopWalk(); Shared.worldStatus("Auto Dirt Farm dimatikan")
-  end
- end
- table.insert(CleanupList, stopWalk)
+local BC,WG,BA,BGet,BSync=Mods.BlockConfig,Mods.WorldGrid,Mods.BlockAction,Mods.BackpackGet,Mods.BackpackSync
+local W_W=(BC and BC.Width)or 100
+local W_H=(BC and BC.Height)or 60
+local MAX_X,MAX_Y=W_W - 1,W_H - 1
+local BEDROCK_TOP=(BC and BC.BedrockTop)or 5
+local DOOR_ROW=(BC and BC.DoorRow)or 26
+local MAX_PLAT=math.min(55,MAX_Y - 2)
+local PLAT_PARITY=BEDROCK_TOP%2
+local SURFACE_PLAT=DOOR_ROW -((DOOR_ROW%2==PLAT_PARITY)and 0 or 1)
+local SpeedConfig={
+clearScanInterval=0.14,
+clearStuckTimeout=2.4,
+clearSkipDuration=12,
+dirtPlaceCd=0.09,
+dirtJumpCd=0.26,
+dirtStuckCheckInterval=0.22,
+dirtStuckThreshold=0.15,
+dirtWalkTolerance=2.0,
+}
+local ClearSet={Dirt=true,Rock=true,Lava=true,CaveBackground=true,DirtBackground=true}
+if BC and BC.ById then
+for id,def in pairs(BC.ById)do
+if typeof(def)=="table" and not def.Lock and not def.IsSeed and not def.Door and not def.Vending then
+local lid=string.lower(tostring(id))
+local lname=string.lower(tostring(def.Name or ""))
+if lid=="dirt" or lid=="rock" or lid=="lava" then
+ClearSet[id]=true
+elseif def.Layer=="Back" and(string.find(lid,"cave",1,true)or string.find(lname,"cave",1,true)or lid=="dirtbg" or lid=="dirtwall" or lname=="dirt background" or lid=="cavebackground" or string.find(lid,"bg",1,true))then
+ClearSet[id]=true
 end
-
-------------------------------------------------------------
--- 6. Cleanup & Modern UI (3 Tabs)
-------------------------------------------------------------
+end
+end
+end
+local dirtCount,lastBagSync=0,0
+local function syncDirtBag(force)
+if not BGet then return end
+if not force and(os.clock()- lastBagSync)<2.5 then return end
+lastBagSync=os.clock()
+local ok,data=pcall(function()return BGet:InvokeServer()end)
+if ok and typeof(data)=="table" then dirtCount=tonumber(data.Dirt)or 0 end
+end
+if BSync then track(BSync.OnClientEvent:Connect(function(d)if typeof(d)=="table" then dirtCount=tonumber(d.Dirt)or 0 end end))end
+local function getRange()
+local base=(BC and BC.ActionRange)or 2
+return math.clamp(base+math.clamp(tonumber(LocalPlayer:GetAttribute("HitRangeBonus"))or 0,0,3),1,5)
+end
+local function isSolidAt(gx,gy)
+if not(BC and WG and BC.InBounds(gx,gy))then return true end
+local fg=WG.get(gx,gy,false)
+if not fg then return false end
+local def=BC.ById and BC.ById[fg]
+if def and(def.Walkthrough or def.Solid==false)then return false end
+return true
+end
+local function cellClearKind(gx,gy)
+if not(BC and WG and BC.InBounds(gx,gy))then return nil end
+local fg=WG.get(gx,gy,false)
+if fg~=nil then return ClearSet[fg]and fg or nil end
+local bg=WG.get(gx,gy,true)
+if bg~=nil and ClearSet[bg]then return bg end
+return nil
+end
+local function isFarmBreakable(gx,gy)
+if not(BC and WG and BC.InBounds(gx,gy))then return nil end
+local fg=WG.get(gx,gy,false)
+if fg=="Dirt" or fg=="Rock" or fg=="Lava" then return fg end
+return nil
+end
+local lastJump,lastWalkX,stuckCheckAt,sweepDir,farmDir=0,nil,0,1,1
+local skipUntil,lastGoalKey,goalStuckAt={},nil,0
+local tempStep,lastPlaceW,lastClearScan,clearCache=nil,0,0,{rem=0,maxY=-1,gx=nil,gy=nil}
+local heldMoveKey,wPunchHeld,wPunchAttr,wClicking,wClickX,wClickY,wClickCell=nil,false,false,false,0,0,nil
+local breakWatch,aimFailCount=nil,0
+local function wPunchKey()
+local name=LocalPlayer:GetAttribute("Set_punchKey")
+local ok,kc=pcall(function()return Enum.KeyCode[typeof(name)=="string" and name or "F"]end)
+return(ok and kc)or Enum.KeyCode.F
+end
+local function wPunchSet(on)
+if on==wPunchHeld then return end
+wPunchHeld=on
+if wPunchAttr then LocalPlayer:SetAttribute("KeyPunchHeld",on);return end
+if not Input.sendKey(on,wPunchKey())then
+wPunchAttr=true;LocalPlayer:SetAttribute("KeyPunchHeld",on);return
+end
+if not on and LocalPlayer:GetAttribute("KeyPunchHeld")==true then
+LocalPlayer:SetAttribute("KeyPunchHeld",false)
+end
+if on then
+task.delay(0.42,function()
+if alive and wPunchHeld and not wPunchAttr and LocalPlayer:GetAttribute("KeyPunchHeld")~=true then
+wPunchAttr=true;LocalPlayer:SetAttribute("KeyPunchHeld",true)
+end
+end)
+end
+end
+local function wStopClick()
+if wClicking then
+Input.sendMouseRaw(false,wClickX,wClickY)
+wClicking=false;wClickCell=nil
+end
+end
+local function setWalkDir(dir)
+if UserInputService:GetFocusedTextBox()then dir=0 end
+local want=(dir==1 and Enum.KeyCode.D)or(dir==-1 and Enum.KeyCode.A)or nil
+if heldMoveKey~=want then
+if heldMoveKey then Input.sendKey(false,heldMoveKey)end
+heldMoveKey=want
+if heldMoveKey then Input.sendKey(true,heldMoveKey)end
+end
+end
+local function pauseMove()
+setWalkDir(0)
+Input.sendKey(false,Enum.KeyCode.Space)
+local ch=LocalPlayer.Character
+local hum=ch and ch:FindFirstChildOfClass("Humanoid")
+if hum then hum:Move(Vector3.zero,false)end
+end
+local function stopWalk()
+pauseMove()
+wPunchSet(false)
+wStopClick()
+lastWalkX=nil
+end
+local function triggerJump(hum)
+if UserInputService:GetFocusedTextBox()then return end
+local now=os.clock()
+if(now - lastJump)<SpeedConfig.dirtJumpCd then return end
+lastJump=now
+if hum then hum.Jump=true end
+task.spawn(function()
+Input.sendKey(true,Enum.KeyCode.Space)
+task.wait(0.1)
+Input.sendKey(false,Enum.KeyCode.Space)
+end)
+end
+local function isMouseOverCell(gx,gy)
+local cam=Workspace.CurrentCamera
+if not(cam and BC)then return false end
+local m=UserInputService:GetMouseLocation()
+local ray=cam:ViewportPointToRay(m.X,m.Y)
+if math.abs(ray.Direction.Z)<1e-4 then return false end
+local t=((BC.PlaneZ or 0)- ray.Origin.Z)/ray.Direction.Z
+if t<0 then return false end
+local p=ray.Origin+ray.Direction*t
+local cx,cy=BC.WorldToCell(p.X,p.Y)
+return cx==gx and cy==gy
+end
+local function legitBreak(tx,ty,px,py)
+if Shared.ensurePunchTool then Shared.ensurePunchTool()end
+if tx>px then LocalPlayer:SetAttribute("Facing2DLocal",1)
+elseif tx<px then LocalPlayer:SetAttribute("Facing2DLocal",-1)end
+local dir=(LocalPlayer:GetAttribute("Facing2DLocal")==-1)and -1 or 1
+local canPunch=(ty==py)and(
+(tx==px+dir)or
+(tx==px+2*dir and WG.get(px+dir,py,false)==nil and WG.get(px+dir,py,true)==nil)
+)
+if canPunch then
+wStopClick()
+wPunchSet(true)
+aimFailCount=0
+return "punch"
+end
+wPunchSet(false)
+pauseMove()
+if wClicking and wClickCell and wClickCell.x==tx and wClickCell.y==ty and isMouseOverCell(tx,ty)then
+aimFailCount=0
+return "click"
+end
+wStopClick()
+local ok,info=Shared.aimAt and Shared.aimAt(tx,ty)
+if ok then
+aimFailCount=0
+wClickX,wClickY=info.X,info.Y
+Input.sendMouseRaw(true,wClickX,wClickY)
+wClicking=true
+wClickCell={x=tx,y=ty}
+return "click"
+end
+aimFailCount+=1
+return "fail",info
+end
+local function checkBreakWatch()
+if breakWatch then
+local cur=cellClearKind(breakWatch.x,breakWatch.y)
+if cur~=breakWatch.kind then
+worldStats.cleared+=1
+Shared.updateWorldStats()
+breakWatch=nil
+end
+end
+end
+local function walkToward(tx,ty,avoidLava,breakClearFront,holdFrontPunch)
+local ch=LocalPlayer.Character
+local hrp=ch and ch:FindFirstChild("HumanoidRootPart")
+local hum=ch and ch:FindFirstChildOfClass("Humanoid")
+if not(BC and hrp and hum)then return false end
+if UserInputService:GetFocusedTextBox()then pauseMove();return false end
+local now=os.clock()
+local px,py=BC.WorldToCell(hrp.Position.X,hrp.Position.Y)
+local tw=BC.CellToWorld(tx,ty)
+local dxW=tw.X - hrp.Position.X
+if math.abs(dxW)<=SpeedConfig.dirtWalkTolerance then
+pauseMove()
+if ty>py then triggerJump(hum)end
+return true
+end
+local dir=(dxW>0)and 1 or -1
+if avoidLava and WG then
+if WG.get(px+dir,py,false)=="Lava" or WG.get(px+dir,py - 1,false)=="Lava" then
+pauseMove()
+return false
+end
+end
+setWalkDir(dir)
+hum:Move(Vector3.new(dir,0,0),false)
+LocalPlayer:SetAttribute("Facing2DLocal",dir)
+if holdFrontPunch then
+lastWalkX=hrp.Position.X;stuckCheckAt=now
+return false
+end
+local aheadBlk=WG and WG.get(px+dir,py,false)
+local aheadSolid=isSolidAt(px+dir,py)
+local shouldJump=false
+if aheadSolid then
+if not(breakClearFront and aheadBlk and ClearSet[aheadBlk])then shouldJump=true end
+elseif ty>py and math.abs(px - tx)<=3 then
+shouldJump=true
+end
+if lastWalkX==nil then lastWalkX=hrp.Position.X;stuckCheckAt=now
+elseif(now - stuckCheckAt)>=SpeedConfig.dirtStuckCheckInterval then
+if math.abs(hrp.Position.X - lastWalkX)<SpeedConfig.dirtStuckThreshold then shouldJump=true end
+lastWalkX=hrp.Position.X;stuckCheckAt=now
+end
+if shouldJump then triggerJump(hum)end
+return false
+end
+local function scanClearWorld(px)
+local now=os.clock()
+local rem,maxY=0,-1
+local rowCells={}
+for y=MAX_Y,0,-1 do
+for x=0,MAX_X do
+if BC.InBounds(x,y)then
+local sk=skipUntil[x .. "," .. y]
+if not(sk and now<sk)and cellClearKind(x,y)then
+rem+=1
+if maxY<0 then maxY=y end
+if y>=maxY - 1 then table.insert(rowCells,{x=x,y=y})end
+end
+end
+end
+end
+local gx,gy,bestScore=nil,nil,-1e9
+if #rowCells>0 then
+for _,c in ipairs(rowCells)do
+local d=math.abs(c.x - px)
+local sameDir=((c.x - px)*sweepDir>=0)and 120 or 0
+local sc=(c.y==maxY and 500 or 0)+sameDir - d
+if sc>bestScore then bestScore=sc;gx=c.x;gy=c.y end
+end
+if gx and((gx - px)*sweepDir<0)then sweepDir=-sweepDir end
+end
+clearCache={rem=rem,maxY=maxY,gx=gx,gy=gy}
+lastClearScan=now
+end
+local function clearWorldStep()
+if not(BC and WG and BA)then Shared.worldStatus("Modul belum siap");return end
+local ch=LocalPlayer.Character
+local hrp=ch and ch:FindFirstChild("HumanoidRootPart")
+if not hrp then return end
+checkBreakWatch()
+local now=os.clock()
+local px,py=BC.WorldToCell(hrp.Position.X,hrp.Position.Y)
+local range=getRange()
+if(now - lastClearScan)>=SpeedConfig.clearScanInterval or not(clearCache.gx and cellClearKind(clearCache.gx,clearCache.gy))then
+scanClearWorld(px)
+end
+if clearCache.rem==0 then
+stopWalk();WorldCfg.autoClear=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
+Shared.worldInfo("Sisa: 0 tile")
+Shared.worldStatus("Clear World SELESAI! Cave/Dirt/Rock/Lava bersih.")
+return
+end
+Shared.worldInfo(string.format("Sisa: %d tile | Top Y=%d | Pos (%d,%d)",clearCache.rem,clearCache.maxY,px,py))
+local hasAtOrAbove=false
+for dy=0,range do
+for dx=-range,range do
+local tx,ty=px+dx,py+dy
+if BC.InBounds(tx,ty)and cellClearKind(tx,ty)then
+local sk=skipUntil[tx .. "," .. ty]
+if not(sk and now<sk)then hasAtOrAbove=true;break end
+end
+end
+if hasAtOrAbove then break end
+end
+local allowBelow=(clearCache.maxY<py)or not hasAtOrAbove
+local best,bestScore=nil,-1e9
+for dy=range,-range,-1 do
+for dx=-range,range do
+local tx,ty=px+dx,py+dy
+if BC.InBounds(tx,ty)then
+local kind=cellClearKind(tx,ty)
+if kind then
+local sk=skipUntil[tx .. "," .. ty]
+if not(sk and now<sk)then
+local isLava=(kind=="Lava")
+local isFeet=(tx==px and ty<py)
+if isLava or((ty>=py or allowBelow)and not(hasAtOrAbove and isFeet))then
+local sc=(isLava and 3000 or 0)+(ty>=py and 800 or 0)+ty*4 - math.abs(dx)*3 - math.abs(dy)*2
+if dx==0 and dy>=0 then sc+=250 end
+if ty==py and dx==sweepDir then sc+=320 end
+if ty==py and isSolidAt(tx,ty)and math.abs(dx)<=1 then sc+=200 end
+if(tx - px)*sweepDir>=0 then sc+=25 end
+if sc>bestScore then bestScore=sc;best={x=tx,y=ty,kind=kind}end
+end
+end
+end
+end
+end
+end
+local bMode,aimInfo=nil,nil
+if best then
+breakWatch={x=best.x,y=best.y,kind=best.kind}
+bMode,aimInfo=legitBreak(best.x,best.y,px,py)
+if bMode=="click" then
+Shared.worldStatus(string.format("Clear [Klik] (%d,%d): %s",best.x,best.y,tostring(best.kind)))
+return
+elseif bMode=="punch" then
+Shared.worldStatus(string.format("Clear [Punch] (%d,%d): %s",best.x,best.y,tostring(best.kind)))
+else
+if aimFailCount>=6 then
+Shared.worldStatus("Geser UI / arahkan layar ke (" .. best.x .. "," .. best.y .. "): " .. tostring(aimInfo))
+end
+return
+end
+else
+wPunchSet(false);wStopClick()
+end
+if clearCache.gx and clearCache.gy then
+local gKey=clearCache.gx .. "," .. clearCache.gy
+if gKey~=lastGoalKey then lastGoalKey=gKey;goalStuckAt=now
+elseif(now - goalStuckAt)>SpeedConfig.clearStuckTimeout and clearCache.gy>py+1 then
+skipUntil[gKey]=now+SpeedConfig.clearSkipDuration
+clearCache.gx=nil
+Shared.worldStatus("Lewati tile tinggi (" .. gKey .. "), cari jalur lain...")
+return
+end
+local holdingSolidFront=(bMode=="punch" and best and best.y==py and math.abs(best.x - px)<=1 and isSolidAt(best.x,py))
+if holdingSolidFront then
+pauseMove()
+elseif(not best)or math.abs(clearCache.gx - px)>1 or clearCache.gy~=py then
+walkToward(clearCache.gx,clearCache.gy,true,true,bMode=="punch")
+else
+pauseMove()
+end
+end
+end
+local function tryPlaceDirt(gx,gy,now)
+if dirtCount<=0 or not BC.InBounds(gx,gy)or WG.get(gx,gy,false)~=nil then return false end
+if(now - lastPlaceW)>=SpeedConfig.dirtPlaceCd then
+lastPlaceW=now
+BA:FireServer("Place",gx,gy,"Dirt")
+dirtCount=math.max(0,dirtCount - 1)
+worldStats.dirtPlaced+=1
+Shared.updateWorldStats()
+end
+return true
+end
+local function findNextLowerAisle(minX,maxX)
+local margin=WorldCfg.leaveMargin
+for aisleY=SURFACE_PLAT - 1,BEDROCK_TOP+1,-2 do
+local platY=aisleY - 1
+for x=0,MAX_X do
+if isFarmBreakable(x,aisleY)then return aisleY end
+if margin and(x==0 or x==MAX_X)and isFarmBreakable(x,aisleY+1)then return aisleY end
+end
+for x=minX,maxX do
+local fg=WG.get(x,platY,false)
+if fg=="Rock" or fg=="Lava" then return aisleY end
+if aisleY==SURFACE_PLAT - 1 then
+local fgTop=WG.get(x,SURFACE_PLAT,false)
+if fgTop=="Rock" or fgTop=="Lava" then return aisleY end
+end
+end
+end
+return nil
+end
+local function findNextUpperPlat(minX,maxX)
+for y=BEDROCK_TOP,SURFACE_PLAT,2 do
+for x=minX,maxX do
+local fg=WG.get(x,y,false)
+if fg=="Rock" or fg=="Lava" or(dirtCount>0 and fg==nil)then return y end
+end
+end
+for y=SURFACE_PLAT+2,MAX_PLAT,2 do
+for x=minX,maxX do
+local fg=WG.get(x,y,false)
+if fg==nil or fg=="Rock" or fg=="Lava" then return y end
+end
+end
+return nil
+end
+local function pickDropCol(px,py,targetY)
+local candidates={0,MAX_X}
+local ordered=(math.abs(px - 0)<=math.abs(px - MAX_X))and{0,MAX_X}or{MAX_X,0}
+for _,sx in ipairs(ordered)do
+local blocked=false
+for y=py - 1,targetY,-1 do
+local fg=WG.get(sx,y,false)
+if fg~=nil and not isFarmBreakable(sx,y)then blocked=true;break end
+end
+if not blocked then return sx end
+end
+local bestX,bestD=nil,1e9
+for x=0,MAX_X do
+local blocked=false
+for y=py - 1,targetY,-1 do
+local fg=WG.get(x,y,false)
+if fg~=nil and not isFarmBreakable(x,y)then blocked=true;break end
+end
+if not blocked then
+local d=math.abs(x - px)
+if d<bestD then bestD=d;bestX=x end
+end
+end
+return bestX or candidates[1]
+end
+local function carveLowerStep(aisleY,px,py,minX,maxX,range,now)
+local platY=aisleY - 1
+local margin=WorldCfg.leaveMargin
+Shared.worldInfo(string.format("Gali Kelang Y=%d | Dirt tas: %d | Pos (%d,%d)",aisleY,dirtCount,px,py))
+if py>aisleY then
+local dropX=pickDropCol(px,py,aisleY)
+if math.abs(px - dropX)>0 then
+local d=(dropX>px)and 1 or -1
+if isFarmBreakable(px+d,py)then
+local bMode=legitBreak(px+d,py,px,py)
+Shared.worldStatus("Buka jalan ke ujung (" .. dropX .. "," .. py .. ")")
+if bMode=="click" then return end
+walkToward(dropX,py,true,true,isSolidAt(px+d,py))
+return
+end
+wPunchSet(false);wStopClick()
+Shared.worldStatus(string.format("Menuju ujung X=%d untuk turun ke Y=%d",dropX,aisleY))
+walkToward(dropX,py,true,true,false)
+return
+end
+local digY=nil
+for y=py - 1,math.max(aisleY,py - range),-1 do
+if isFarmBreakable(dropX,y)then digY=y;break end
+end
+if digY then
+local fg=WG.get(dropX,digY,false)
+breakWatch={x=dropX,y=digY,kind=fg}
+legitBreak(dropX,digY,px,py)
+Shared.worldStatus(string.format("Gali turun ujung (%d,%d)",dropX,digY))
+else
+wPunchSet(false);wStopClick()
+walkToward(dropX,aisleY,true,false,false)
+end
+return
+end
+if py<aisleY then
+local ch=LocalPlayer.Character
+local hum=ch and ch:FindFirstChildOfClass("Humanoid")
+local holeX,bestD=nil,1e9
+for x=0,MAX_X do
+if WG.get(x,py+1,false)==nil and WG.get(x,py+2,false)==nil then
+local d=math.abs(x - px)+((x==0 or x==MAX_X)and -50 or 0)
+if d<bestD then bestD=d;holeX=x end
+end
+end
+wPunchSet(false);wStopClick()
+if holeX and math.abs(px - holeX)>0 then
+Shared.worldStatus("Cari celah naik ke Y=" .. aisleY .. "...")
+walkToward(holeX,py,true,true,false)
+else
+triggerJump(hum)
+Shared.worldStatus("Naik ke lorong Y=" .. aisleY .. "...")
+end
+return
+end
+if dirtCount>0 then
+local placeOrder={px+farmDir,px - farmDir,px,px+2*farmDir,px - 2*farmDir}
+for _,gx in ipairs(placeOrder)do
+if gx>=minX and gx<=maxX and math.abs(gx - px)<=range and WG.get(gx,platY,false)==nil then
+if tryPlaceDirt(gx,platY,now)then
+Shared.worldStatus(string.format("Tambal Dirt (%d,%d)",gx,platY))
+end
+end
+end
+if aisleY==SURFACE_PLAT - 1 then
+for _,gx in ipairs(placeOrder)do
+if gx>=minX and gx<=maxX and math.abs(gx - px)<=range and WG.get(gx,SURFACE_PLAT,false)==nil then
+if tryPlaceDirt(gx,SURFACE_PLAT,now)then
+Shared.worldStatus(string.format("Tambal Dirt (%d,%d)",gx,SURFACE_PLAT))
+end
+end
+end
+end
+end
+local bTarget,bScore=nil,-1e9
+for dy=1,-1,-1 do
+local ty=aisleY+dy
+if BC.InBounds(0,ty)then
+for dx=-range,range do
+local tx=px+dx
+if BC.InBounds(tx,ty)then
+local fg=isFarmBreakable(tx,ty)
+if fg then
+local okTile=(ty==aisleY)
+or(ty==platY and tx>=minX and tx<=maxX and(fg=="Rock" or fg=="Lava"))
+or(ty==aisleY+1 and((margin and(tx==0 or tx==MAX_X))or(ty==SURFACE_PLAT and tx>=minX and tx<=maxX and(fg=="Rock" or fg=="Lava"))))
+if okTile then
+local sc=(fg=="Lava" and 2500 or 0)+(ty==aisleY and 900 or 200)- math.abs(dx)*3
+if ty==aisleY and dx==farmDir then sc+=400 end
+if(tx - px)*farmDir>=0 then sc+=30 end
+if sc>bScore then bScore=sc;bTarget={x=tx,y=ty,fg=fg}end
+end
+end
+end
+end
+end
+end
+local bMode=nil
+if bTarget then
+breakWatch={x=bTarget.x,y=bTarget.y,kind=bTarget.fg}
+bMode=legitBreak(bTarget.x,bTarget.y,px,py)
+if bMode=="click" then
+Shared.worldStatus(string.format("Gali [Klik] (%d,%d): %s",bTarget.x,bTarget.y,tostring(bTarget.fg)))
+return
+elseif bMode=="punch" then
+Shared.worldStatus(string.format("Gali [Punch] (%d,%d): %s",bTarget.x,bTarget.y,tostring(bTarget.fg)))
+else
+return
+end
+else
+wPunchSet(false);wStopClick()
+end
+local goalX,bestD=nil,1e9
+for x=0,MAX_X do
+local need=isFarmBreakable(x,aisleY)~=nil
+or(margin and(x==0 or x==MAX_X)and isFarmBreakable(x,aisleY+1)~=nil)
+or(x>=minX and x<=maxX and(WG.get(x,platY,false)=="Rock" or WG.get(x,platY,false)=="Lava" or(dirtCount>0 and WG.get(x,platY,false)==nil)))
+or(aisleY==SURFACE_PLAT - 1 and x>=minX and x<=maxX and(WG.get(x,SURFACE_PLAT,false)=="Rock" or WG.get(x,SURFACE_PLAT,false)=="Lava" or(dirtCount>0 and WG.get(x,SURFACE_PLAT,false)==nil)))
+if need then
+local sc=math.abs(x - px)-(((x - px)*farmDir>=0)and 140 or 0)
+if sc<bestD then bestD=sc;goalX=x end
+end
+end
+if not goalX then pauseMove();return end
+if(goalX - px)*farmDir<0 then farmDir=-farmDir end
+local dir=(goalX>=px)and 1 or -1
+if(dir~=0)and(px+dir>=minX and px+dir<=maxX)and WG.get(px+dir,platY,false)==nil and dirtCount>0 then
+tryPlaceDirt(px+dir,platY,now)
+pauseMove();return
+end
+local holdFront=(bMode=="punch" and bTarget and bTarget.y==aisleY and math.abs(bTarget.x - px)<=1 and isSolidAt(bTarget.x,aisleY))
+if holdFront then
+pauseMove()
+else
+walkToward(goalX,aisleY,true,true,bMode=="punch")
+end
+end
+local function dirtFarmStep()
+if not(BC and WG and BA)then Shared.worldStatus("Modul belum siap");return end
+local ch=LocalPlayer.Character
+local hrp=ch and ch:FindFirstChild("HumanoidRootPart")
+if not hrp then return end
+checkBreakWatch()
+syncDirtBag(false)
+local now=os.clock()
+local px,py=BC.WorldToCell(hrp.Position.X,hrp.Position.Y)
+local range=getRange()
+local minX=WorldCfg.leaveMargin and 1 or 0
+local maxX=WorldCfg.leaveMargin and(MAX_X - 1)or MAX_X
+local lowerAisle=findNextLowerAisle(minX,maxX)
+if lowerAisle then
+carveLowerStep(lowerAisle,px,py,minX,maxX,range,now)
+return
+end
+local curRow=findNextUpperPlat(minX,maxX)
+if not curRow then
+stopWalk();WorldCfg.autoDirtFarm=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
+Shared.worldInfo("Platform Dirt Y=" .. BEDROCK_TOP .. ".." .. MAX_PLAT .. " selesai!")
+Shared.worldStatus("Auto Dirt Farm SELESAI!")
+return
+end
+if dirtCount<=0 then
+local hasReachableBreak=false
+for dy=-1,1 do
+for dx=-range,range do
+if isFarmBreakable(px+dx,py+dy)then hasReachableBreak=true;break end
+end
+if hasReachableBreak then break end
+end
+if not hasReachableBreak then
+syncDirtBag(true)
+if dirtCount<=0 then
+stopWalk();WorldCfg.autoDirtFarm=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
+Shared.worldStatus("Dirt di tas habis (x0) & lorong bawah sudah bersih!")
+return
+end
+end
+end
+Shared.worldInfo(string.format("Platform Atas Y=%d | Dirt tas: %d | Pos (%d,%d)",curRow,dirtCount,px,py))
+if tempStep then
+if math.abs(tempStep.x - px)>range or math.abs(tempStep.y - py)>range then
+if py>tempStep.y+2 then tempStep=nil end
+elseif py>=tempStep.y+2 then
+local fgT=WG.get(tempStep.x,tempStep.y,false)
+if fgT=="Dirt" then
+breakWatch={x=tempStep.x,y=tempStep.y,kind="Dirt"}
+legitBreak(tempStep.x,tempStep.y,px,py)
+Shared.worldStatus("Hapus pijakan naik sementara...")
+return
+else
+wPunchSet(false);wStopClick()
+tempStep=nil
+end
+end
+end
+if py>curRow+1 then
+wPunchSet(false);wStopClick()
+local dropX,bestD=nil,1e9
+for x=0,MAX_X do
+if BC.InBounds(x,py - 1)and WG.get(x,py - 1,false)==nil then
+local d=math.abs(x - px)
+if d<bestD then bestD=d;dropX=x end
+end
+end
+if dropX then
+Shared.worldStatus("Turun ke platform Y=" .. curRow .. "...")
+walkToward(dropX,curRow+1,true,false,false)
+elseif((py - 1)%2~=PLAT_PARITY)and isFarmBreakable(px,py - 1)then
+legitBreak(px,py - 1,px,py)
+Shared.worldStatus("Buka jalur turun...")
+else
+Shared.worldStatus("Turun manual ke Y=" ..(curRow+1))
+pauseMove()
+end
+return
+end
+local function pickClimbHole(px,stepRow)
+local ordered=(math.abs(px - 0)<=math.abs(px - MAX_X))and{0,MAX_X}or{MAX_X,0}
+for _,sx in ipairs(ordered)do
+local f1,f2=WG.get(sx,stepRow,false),WG.get(sx,stepRow+1,false)
+if(f1==nil or isFarmBreakable(sx,stepRow))and(f2==nil or isFarmBreakable(sx,stepRow+1))then
+return sx
+end
+end
+local bestX,bestD=nil,1e9
+for x=0,MAX_X do
+if WG.get(x,stepRow,false)==nil and WG.get(x,stepRow+1,false)==nil then
+local d=math.abs(x - px)
+if d<bestD then bestD=d;bestX=x end
+end
+end
+return bestX
+end
+if py<curRow+1 then
+local hum=ch:FindFirstChildOfClass("Humanoid")
+local stepRow=(py%2~=PLAT_PARITY)and math.min(curRow,py+1)or math.min(curRow,py)
+local holeX=pickClimbHole(px,stepRow)
+if py<stepRow then
+local climbX=holeX or math.clamp(px+farmDir,minX,maxX)
+if isFarmBreakable(climbX,stepRow)then
+legitBreak(climbX,stepRow,px,py)
+Shared.worldStatus("Buka jalur naik Y=" .. stepRow)
+return
+elseif isFarmBreakable(climbX,stepRow+1)then
+legitBreak(climbX,stepRow+1,px,py)
+Shared.worldStatus("Buka jalur atas Y=" ..(stepRow+1))
+return
+end
+local adjX=(climbX==0 and 1)or(climbX==MAX_X and MAX_X - 1)or math.clamp(climbX+((px>=climbX)and 1 or -1),0,MAX_X)
+if WG.get(climbX,stepRow - 1,false)==nil and WG.get(climbX,stepRow,false)==nil then
+if math.abs(px - adjX)>0 and px==climbX then
+wPunchSet(false);wStopClick()
+walkToward(adjX,py,true,true,false)
+Shared.worldStatus("Geser untuk pasang tangga naik...")
+return
+elseif math.abs(px - climbX)>range then
+wPunchSet(false);wStopClick()
+walkToward(adjX,py,true,true,false)
+Shared.worldStatus("Menuju jalur naik X=" .. climbX)
+return
+else
+wPunchSet(false);wStopClick()
+if tryPlaceDirt(climbX,stepRow - 1,now)then
+tempStep={x=climbX,y=stepRow - 1}
+Shared.worldStatus("Pasang tangga naik Y=" ..(stepRow - 1))
+end
+return
+end
+else
+wPunchSet(false);wStopClick()
+walkToward(climbX,stepRow,true,false,false)
+triggerJump(hum)
+Shared.worldStatus("Naik ke tangga Y=" .. stepRow .. "...")
+return
+end
+else
+local landX=(px<=minX and minX)or(px>=maxX and maxX)or math.clamp(px+((px==0 and 1)or(px==MAX_X and -1)or farmDir),minX,maxX)
+if px>minX and px<maxX then
+if WG.get(px+1,stepRow,false)~=nil then landX=px+1
+elseif WG.get(px - 1,stepRow,false)~=nil then landX=px - 1 end
+end
+if isFarmBreakable(landX,stepRow+1)then
+legitBreak(landX,stepRow+1,px,py)
+Shared.worldStatus("Bersihkan halangan Y=" ..(stepRow+1))
+return
+end
+wPunchSet(false);wStopClick()
+if WG.get(landX,stepRow,false)==nil and landX>=minX and landX<=maxX then
+tryPlaceDirt(landX,stepRow,now)
+Shared.worldStatus("Pasang pijakan Y=" .. stepRow)
+else
+walkToward(landX,stepRow+1,true,false,false)
+triggerJump(hum)
+Shared.worldStatus("Naik ke platform Y=" ..(stepRow+1).. "...")
+end
+return
+end
+end
+local targetX,bestD=nil,1e9
+for x=minX,maxX do
+local fg=BC.InBounds(x,curRow)and WG.get(x,curRow,false)
+if fg==nil or fg=="Rock" or fg=="Lava" or isFarmBreakable(x,curRow+1)then
+local sc=math.abs(x - px)-(((x - px)*farmDir>=0)and 150 or 0)
+if sc<bestD then bestD=sc;targetX=x end
+end
+end
+if not targetX then pauseMove();return end
+if(targetX - px)*farmDir<0 then farmDir=-farmDir end
+local dir=(targetX>=px)and 1 or -1
+for dx=-range,range do
+local gx=px+dx
+if BC.InBounds(gx,curRow)then
+local fgP=WG.get(gx,curRow,false)
+local fgA=WG.get(gx,curRow+1,false)
+if fgA=="Dirt" or fgA=="Rock" or fgA=="Lava" then
+breakWatch={x=gx,y=curRow+1,kind=fgA}
+local bMode=legitBreak(gx,curRow+1,px,curRow+1)
+Shared.worldStatus("Bersihkan halangan Y=" ..(curRow+1))
+if bMode=="click" then return end
+if bMode=="punch" and isSolidAt(gx,curRow+1)then pauseMove();return end
+elseif gx>=minX and gx<=maxX and(fgP=="Rock" or fgP=="Lava")then
+breakWatch={x=gx,y=curRow,kind=fgP}
+legitBreak(gx,curRow,px,curRow+1)
+Shared.worldStatus(string.format("Pecah %s di Y=%d",tostring(fgP),curRow))
+return
+end
+end
+end
+wPunchSet(false);wStopClick()
+local placeCandidates={px+dir,px+2*dir,px,px - dir,px - 2*dir}
+local placedNow=false
+for _,gx in ipairs(placeCandidates)do
+if gx>=minX and gx<=maxX and math.abs(gx - px)<=range and BC.InBounds(gx,curRow)and WG.get(gx,curRow,false)==nil then
+tryPlaceDirt(gx,curRow,now)
+Shared.worldStatus(string.format("Pasang Dirt (%d,%d)",gx,curRow))
+placedNow=true
+break
+end
+end
+local aheadFloorEmpty=(curRow>BEDROCK_TOP)and(px+dir>=minX and px+dir<=maxX)and(WG.get(px+dir,curRow,false)==nil)
+if aheadFloorEmpty and not placedNow then
+pauseMove()
+else
+walkToward(targetX,curRow+1,true,true,false)
+end
+end
+task.spawn(function()
+while alive do
+if WorldCfg.autoClear then
+if WorldCfg.autoDirtFarm then WorldCfg.autoDirtFarm=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()end
+RunService.Heartbeat:Wait()
+local ok,err=pcall(clearWorldStep)
+if not ok then stopWalk();Shared.worldStatus("Error Clear: " .. tostring(err));task.wait(0.5)end
+elseif WorldCfg.autoDirtFarm then
+RunService.Heartbeat:Wait()
+local ok,err=pcall(dirtFarmStep)
+if not ok then stopWalk();Shared.worldStatus("Error Dirt Farm: " .. tostring(err));task.wait(0.5)end
+else
+if wPunchHeld or wClicking or heldMoveKey or lastWalkX~=nil then stopWalk()end
+task.wait(0.15)
+end
+end
+end)
+function Shared.onClearToggle(on)
+if on then
+WorldCfg.autoDirtFarm=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
+table.clear(skipUntil);lastClearScan=0;lastGoalKey=nil;sweepDir=1;breakWatch=nil;aimFailCount=0
+else
+stopWalk();Shared.worldStatus("Auto Clear dimatikan")
+end
+end
+function Shared.onDirtFarmToggle(on)
+if on then
+WorldCfg.autoClear=false;Shared.refreshWorldToggles();Shared.refreshTabBadges()
+tempStep=nil;farmDir=1;breakWatch=nil;aimFailCount=0;syncDirtBag(true)
+else
+stopWalk();Shared.worldStatus("Auto Dirt Farm dimatikan")
+end
+end
+table.insert(CleanupList,stopWalk)
+end
 local function cleanup()
- alive = false
- for _, fn in ipairs(CleanupList) do pcall(fn) end
- for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
- if Shared.ui then pcall(function() Shared.ui:Destroy() end) end
- env.AutoHubCleanup = nil
+alive=false
+for _,fn in ipairs(CleanupList)do pcall(fn)end
+for _,c in ipairs(connections)do pcall(function()c:Disconnect()end)end
+if Shared.ui then pcall(function()Shared.ui:Destroy()end)end
+env.AutoHubCleanup=nil
 end
-env.AutoHubCleanup = cleanup
-
+env.AutoHubCleanup=cleanup
 do
- local T = {
-  bg = Color3.fromRGB(18, 20, 27), hTop = Color3.fromRGB(28, 32, 44), hBot = Color3.fromRGB(20, 23, 32),
-  card = Color3.fromRGB(27, 30, 40), hover = Color3.fromRGB(34, 38, 50), inset = Color3.fromRGB(14, 16, 22),
-  border = Color3.fromRGB(52, 58, 76), accent = Color3.fromRGB(92, 130, 255), green = Color3.fromRGB(34, 197, 94),
-  greenSoft = Color3.fromRGB(134, 239, 172), off = Color3.fromRGB(62, 68, 86), text = Color3.fromRGB(240, 243, 250),
-  muted = Color3.fromRGB(148, 156, 178), btn = Color3.fromRGB(45, 51, 68), red = Color3.fromRGB(220, 74, 74),
- }
- local function mk(cls, props, par, corner, strokeAlpha)
-  local o = Instance.new(cls)
-  for k, v in pairs(props) do o[k] = v end
-  o.Parent = par
-  if corner then local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, corner); c.Parent = o end
-  if strokeAlpha ~= nil then
-   local s = Instance.new("UIStroke"); s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-   s.Color = T.border; s.Thickness = (strokeAlpha == 0.1) and 1.2 or 1; s.Transparency = strokeAlpha; s.Parent = o
-  end
-  return o
- end
-
- local parent
- pcall(function() if gethui then parent = gethui() end end)
- if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
- local ui = Instance.new("ScreenGui")
- ui.Name = "GrowtopiaAutoHub"; ui.ResetOnSpawn = false; ui.DisplayOrder = 999; ui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
- if not pcall(function() ui.Parent = parent end) then ui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
- Shared.ui = ui
-
- local W, H = 376, 514
- local main = mk("Frame", { Size = UDim2.fromOffset(W, H), Position = UDim2.new(1, -392, 0.5, -H / 2), BackgroundColor3 = T.bg, BorderSizePixel = 0, ClipsDescendants = true }, ui, 12, 0.1)
- local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = T.hTop, BorderSizePixel = 0 }, main, 12)
- mk("UIGradient", { Rotation = 90, Color = ColorSequence.new(T.hTop, T.hBot) }, header)
- mk("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundColor3 = T.border, BorderSizePixel = 0 }, header)
- mk("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(14, 18), BackgroundColor3 = T.accent, BorderSizePixel = 0 }, header, 4)
- mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -100, 1, 0), Font = Enum.Font.GothamBold, Text = "Growtopia Auto Hub", TextSize = 14, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left }, header)
- local body = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 1, -44) }, main)
-
- local collapsed = false
- mk("TextButton", { Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -64, 0, 9), BackgroundColor3 = T.btn, Font = Enum.Font.GothamBold, Text = "-", TextSize = 13, TextColor3 = T.text, AutoButtonColor = false }, header, 7).MouseButton1Click:Connect(function()
-  collapsed = not collapsed; body.Visible = not collapsed
-  TweenService:Create(main, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(W, collapsed and 44 or H) }):Play()
- end)
- mk("TextButton", { Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -34, 0, 9), BackgroundColor3 = T.red, Font = Enum.Font.GothamBold, Text = "X", TextSize = 13, TextColor3 = T.text, AutoButtonColor = false }, header, 7).MouseButton1Click:Connect(cleanup)
-
- local tabBar = mk("Frame", { Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 34), BackgroundColor3 = T.inset, BorderSizePixel = 0 }, body, 9, 0.35)
- local pages = mk("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 52), Size = UDim2.new(1, 0, 1, -94) }, body)
- local pageBP = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, pages)
- local pageFish = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, pages)
- local pageSurg = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, pages)
- local pageWorld = mk("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, pages)
-
- local tabBtns = {}
- local function mkTab(id, txt, xS, wS)
-  local b = mk("TextButton", { Position = UDim2.new(xS, 3, 0, 3), Size = UDim2.new(wS, -6, 1, -6), Font = Enum.Font.GothamBold, Text = txt, TextSize = 11, AutoButtonColor = false }, tabBar, 7)
-  local bg = mk("Frame", { Size = UDim2.fromOffset(6, 6), Position = UDim2.new(1, -10, 0.5, -3), BackgroundColor3 = T.green, Visible = false }, b, 3)
-  tabBtns[id] = b; return b, bg
- end
- local bBP, bFish, bSurg, bWorld
- bBP, Shared.bpTabBadge = mkTab("BP", "BFG", 0, 0.25)
- bFish, Shared.fishTabBadge = mkTab("FISH", "Fish", 0.25, 0.25)
- bSurg, Shared.surgTabBadge = mkTab("SURG", "Surgery", 0.50, 0.25)
- bWorld, Shared.worldTabBadge = mkTab("WORLD", "World", 0.75, 0.25)
-
- local function switchTab(id)
-  pageBP.Visible = (id == "BP"); pageFish.Visible = (id == "FISH"); pageSurg.Visible = (id == "SURG"); pageWorld.Visible = (id == "WORLD")
-  for k, b in pairs(tabBtns) do
-   local sel = (k == id)
-   TweenService:Create(b, TweenInfo.new(0.15, Enum.EasingStyle.Quad), { BackgroundColor3 = sel and T.accent or T.inset, TextColor3 = sel and Color3.new(1, 1, 1) or T.muted }):Play()
-   b.BackgroundTransparency = sel and 0 or 1
-  end
- end
- bBP.MouseButton1Click:Connect(function() switchTab("BP") end)
- bFish.MouseButton1Click:Connect(function() switchTab("FISH") end)
- bSurg.MouseButton1Click:Connect(function() switchTab("SURG") end)
- bWorld.MouseButton1Click:Connect(function() switchTab("WORLD") end)
- switchTab("BP")
-
- local function mkSwitch(par, y, txt, tbl, key, trackList, onChg)
-  local c = mk("TextButton", { Position = UDim2.fromOffset(12, y), Size = UDim2.new(1, -24, 0, 38), BackgroundColor3 = T.card, Text = "", AutoButtonColor = false }, par, 9)
-  local st = mk("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = T.border, Thickness = 1, Transparency = 0.35 }, c)
-  mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -70, 1, 0), Font = Enum.Font.GothamSemibold, Text = txt, TextSize = 13, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left }, c)
-  local tb = mk("Frame", { Size = UDim2.fromOffset(40, 20), Position = UDim2.new(1, -50, 0.5, -10), BorderSizePixel = 0 }, c, 10)
-  local kn = mk("Frame", { Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, tb, 7)
-  local function ref(inst)
-   local on = tbl[key]
-   local col, kp = on and T.green or T.off, on and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
-   st.Color = on and T.green or T.border; st.Transparency = on and 0.45 or 0.35
-   if inst then tb.BackgroundColor3 = col; kn.Position = kp
-   else local ti = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out); TweenService:Create(tb, ti, { BackgroundColor3 = col }):Play(); TweenService:Create(kn, ti, { Position = kp }):Play() end
-  end
-  if trackList then table.insert(trackList, function() ref(false) end) end
-  ref(true)
-  c.MouseEnter:Connect(function() c.BackgroundColor3 = T.hover end)
-  c.MouseLeave:Connect(function() c.BackgroundColor3 = T.card end)
-  c.MouseButton1Click:Connect(function() tbl[key] = not tbl[key]; ref(false); Shared.refreshTabBadges(); if onChg then onChg(tbl[key]) end end)
- end
-
- local function mkStepper(par, y, txt, onD)
-  local c = mk("Frame", { Position = UDim2.fromOffset(12, y), Size = UDim2.new(1, -24, 0, 34), BackgroundColor3 = T.card }, par, 9, 0.35)
-  mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.5, 0, 1, 0), Font = Enum.Font.GothamSemibold, Text = txt, TextSize = 12, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Left }, c)
-  local v = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.new(1, -126, 0, 0), Size = UDim2.fromOffset(54, 34), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Center }, c)
-  mk("TextButton", { Size = UDim2.fromOffset(26, 24), Position = UDim2.new(1, -66, 0.5, -12), BackgroundColor3 = T.btn, Font = Enum.Font.GothamBold, Text = "-", TextSize = 15, TextColor3 = T.text }, c, 6).MouseButton1Click:Connect(function() onD(-1) end)
-  mk("TextButton", { Size = UDim2.fromOffset(26, 24), Position = UDim2.new(1, -34, 0.5, -12), BackgroundColor3 = T.btn, Font = Enum.Font.GothamBold, Text = "+", TextSize = 15, TextColor3 = T.text }, c, 6).MouseButton1Click:Connect(function() onD(1) end)
-  return v
- end
-
- local function mkLbl(par, x, y, wOff, h, sz, col, bold, wrap)
-  return mk("TextLabel", {
-   BackgroundTransparency = 1, Position = UDim2.fromOffset(x, y), Size = UDim2.new(1, wOff, 0, h),
-   Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham, TextSize = sz, TextColor3 = col,
-   TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = wrap and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
-   TextWrapped = wrap == true, TextTruncate = wrap and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd,
-  }, par)
- end
-
- -- TAB 1: BREAK & PLACE
- mkSwitch(pageBP, 2, "Auto Break", BP, "autoBreak", nil, Shared.bpOnBreakToggle)
- mkSwitch(pageBP, 46, "Auto Place", BP, "autoPlace", nil, Shared.bpOnPlaceToggle)
- Shared.slotLabel = mkStepper(pageBP, 90, "Slot Hotbar Blok", function(d) Shared.setSlot(BP.slot + d) end)
- Shared.widthLabel = mkStepper(pageBP, 130, "Lebar Jangkauan", function(d) Shared.setWidth(BP.width + d) end)
- Shared.setSlot(BP.slot); Shared.setWidth(BP.width)
-
- local dirCard = mk("Frame", { Position = UDim2.fromOffset(12, 170), Size = UDim2.new(1, -24, 0, 34), BackgroundColor3 = T.card }, pageBP, 9, 0.35)
- mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(72, 34), Font = Enum.Font.GothamSemibold, Text = "Arah Target", TextSize = 12, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Left }, dirCard)
- Shared.dirBtn = mk("TextButton", { Position = UDim2.new(0, 88, 0.5, -12), Size = UDim2.new(1, -154, 0, 24), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = T.text }, dirCard, 6)
- Shared.refreshDirBtn(); Shared.dirBtn.MouseButton1Click:Connect(Shared.bpToggleDir)
- mk("TextButton", { Position = UDim2.new(1, -62, 0.5, -12), Size = UDim2.fromOffset(54, 24), BackgroundColor3 = T.btn, Font = Enum.Font.GothamBold, Text = "Re-Lock", TextSize = 11, TextColor3 = T.text }, dirCard, 6).MouseButton1Click:Connect(Shared.bpReLock)
-
- local modeCard = mk("Frame", { Position = UDim2.fromOffset(12, 210), Size = UDim2.new(1, -24, 0, 34), BackgroundColor3 = T.card }, pageBP, 9, 0.35)
- mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(76, 34), Font = Enum.Font.GothamSemibold, Text = "Mode BFG", TextSize = 12, TextColor3 = T.muted, TextXAlignment = Enum.TextXAlignment.Left }, modeCard)
- Shared.breakModeBtn = mk("TextButton", { Position = UDim2.new(0, 92, 0.5, -12), Size = UDim2.new(1, -100, 0, 24), Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = T.text }, modeCard, 6)
- local function refModeBtn()
-  local b = Shared.breakModeBtn
-  b.Text = (BP.mode == "TURBO" and "Turbo (Direct Remote)") or (BP.mode == "LEGIT" and "Legit (Auto F -> Klik)") or "Klik Kiri (Slot 1)"
-  b.BackgroundColor3 = (BP.mode == "TURBO") and Color3.fromRGB(46, 86, 148) or T.btn
- end
- refModeBtn()
- Shared.breakModeBtn.MouseButton1Click:Connect(function() Shared.bpCycleMode(); refModeBtn(); Shared.refreshBPInfo() end)
-
- local bpBox = mk("Frame", { Position = UDim2.fromOffset(12, 252), Size = UDim2.new(1, -24, 0, 92), BackgroundColor3 = T.inset }, pageBP, 9, 0.35)
- Shared.bpStatusLabel = mkLbl(bpBox, 10, 8, -20, 36, 12, T.text, false, true)
- Shared.bpInfoLabel = mkLbl(bpBox, 10, 48, -20, 16, 11, T.accent, false, false)
- Shared.bpStatsLabel = mkLbl(bpBox, 10, 68, -20, 16, 12, T.greenSoft, true, false)
- mkLbl(pageBP, 14, 348, -28, 26, 11, T.muted, false, true).Text = "Target terkunci di titik awal walau bergerak menjauh. RightCtrl: hide/show UI."
-
- -- TAB 2: AUTO FISH
- mkSwitch(pageFish, 2, "Auto Lempar (Perfect)", Fish, "autoCast", Shared.fishToggleRefreshers, function(on)
-  if not on and Shared.fishForceRelease then Shared.fishForceRelease() end
- end)
- mkSwitch(pageFish, 44, "Auto Tarik Ikan", Fish, "autoReel", Shared.fishToggleRefreshers, function(on)
-  if not on and Shared.fishForceRelease then Shared.fishForceRelease() end
- end)
- mkSwitch(pageFish, 86, "Silent Instant Land", Fish, "instantCatch", Shared.fishToggleRefreshers, function(on)
-  if on and not Fish.autoReel then Fish.autoReel = true; Shared.refreshFishToggles() end
- end)
- mkSwitch(pageFish, 128, "Auto Lempar Ulang", Fish, "autoRecast", Shared.fishToggleRefreshers, function(on)
-  if on and not Fish.autoCast then Shared.fishStatus("Nyalakan Auto Lempar juga")
-  elseif not on and Shared.fishForceRelease then Shared.fishForceRelease() end
- end)
- local fishBox = mk("Frame", { Position = UDim2.fromOffset(12, 174), Size = UDim2.new(1, -24, 0, 108), BackgroundColor3 = T.inset }, pageFish, 9, 0.35)
- Shared.fishStatusLabel = mkLbl(fishBox, 10, 10, -20, 48, 12, T.text, false, true)
- Shared.fishStatsLabel = mkLbl(fishBox, 10, 62, -20, 18, 12, T.greenSoft, true, false)
- mkLbl(fishBox, 10, 84, -20, 16, 11, T.accent, false, false).Text = string.format("Batas Perfect: %.2f  |  Toggle UI: RightCtrl", Mods.PERFECT)
- mkLbl(pageFish, 14, 290, -28, 50, 11, T.muted, false, true).Text = "Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Silent Instant Land menyembunyikan bar minigame."
-
- -- TAB 3: AUTO SURGERY
- mkSwitch(pageSurg, 2, "Auto Surgery (Direct Remote)", Surg, "autoSolve", Shared.surgToggleRefreshers, Shared.onSurgSolveToggle)
- mkSwitch(pageSurg, 46, "Auto Close Hasil", Surg, "autoClose", Shared.surgToggleRefreshers)
- mkSwitch(pageSurg, 90, "Auto Wrench Surg-E", Surg, "autoWrench", Shared.surgToggleRefreshers)
- Shared.surgDelayLabel = mkStepper(pageSurg, 134, "Jeda Antar Tool", function(d) Shared.setSurgDelay(Surg.delay + d * 0.05) end)
- Shared.setSurgDelay(Surg.delay)
- local surgBox = mk("Frame", { Position = UDim2.fromOffset(12, 176), Size = UDim2.new(1, -24, 0, 114), BackgroundColor3 = T.inset }, pageSurg, 9, 0.35)
- Shared.surgStatusLabel = mkLbl(surgBox, 10, 10, -20, 44, 12, T.text, false, true)
- Shared.surgInfoLabel = mkLbl(surgBox, 10, 58, -20, 16, 11, T.accent, false, false)
- Shared.surgStatsLabel = mkLbl(surgBox, 10, 82, -20, 18, 12, T.greenSoft, true, false)
- mkLbl(pageSurg, 14, 298, -28, 58, 11, T.muted, false, true).Text = "Pastikan semua indikator hijau (Clean, Fever None, Asleep, Pulse, Bones) sebelum FIX IT + anti-loop & auto stop stok x0."
-
- -- TAB 4: WORLD (AUTO CLEAR & AUTO DIRT FARM)
- mkSwitch(pageWorld, 2, "Auto Clear (Cave/Dirt/Rock/Lava)", WorldCfg, "autoClear", Shared.worldToggleRefreshers, Shared.onClearToggle)
- mkSwitch(pageWorld, 46, "Auto Dirt Farm (1 Kosong 1 Dirt)", WorldCfg, "autoDirtFarm", Shared.worldToggleRefreshers, Shared.onDirtFarmToggle)
- mkSwitch(pageWorld, 90, "Sisakan Pinggir X=0 & 99", WorldCfg, "leaveMargin", Shared.worldToggleRefreshers)
- local worldBox = mk("Frame", { Position = UDim2.fromOffset(12, 138), Size = UDim2.new(1, -24, 0, 116), BackgroundColor3 = T.inset }, pageWorld, 9, 0.35)
- Shared.worldStatusLabel = mkLbl(worldBox, 10, 10, -20, 44, 12, T.text, false, true)
- Shared.worldInfoLabel = mkLbl(worldBox, 10, 58, -20, 18, 11, T.accent, false, false)
- Shared.worldStatsLabel = mkLbl(worldBox, 10, 84, -20, 18, 12, T.greenSoft, true, false)
- mkLbl(pageWorld, 14, 264, -28, 86, 11, T.muted, false, true).Text = "Jalan normal + lompat otomatis. Clear World hanya menghancurkan Cave, Dirt, Rock, dan Lava (blok lain dilewati). Dirt Farm memasang platform Dirt tiap baris ganjil (Y=5..55)."
-
- -- FOOTER: ANTI-AFK GLOBAL
- do
-  local afkBtn = mk("TextButton", { Position = UDim2.new(0, 12, 1, -38), Size = UDim2.new(1, -24, 0, 30), BackgroundColor3 = T.card, Text = "", AutoButtonColor = false }, body, 8)
-  local afkSt = mk("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = T.border, Thickness = 1, Transparency = 0.35 }, afkBtn)
-  Shared.afkSubLabel = mk("TextLabel", { BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -64, 1, 0), Font = Enum.Font.GothamSemibold, Text = "Anti-AFK (Anti Kick Idle)", TextSize = 12, TextColor3 = T.text, TextXAlignment = Enum.TextXAlignment.Left }, afkBtn)
-  local atb = mk("Frame", { Size = UDim2.fromOffset(36, 18), Position = UDim2.new(1, -44, 0.5, -9), BorderSizePixel = 0 }, afkBtn, 9)
-  local akn = mk("Frame", { Size = UDim2.fromOffset(12, 12), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 }, atb, 6)
-  local function refAfk()
-   local on = Misc.antiAfk
-   afkSt.Color = on and T.green or T.border; afkSt.Transparency = on and 0.45 or 0.35
-   atb.BackgroundColor3 = on and T.green or T.off
-   akn.Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3)
-  end
-  refAfk()
-  afkBtn.MouseButton1Click:Connect(function() Misc.antiAfk = not Misc.antiAfk; refAfk() end)
- end
-
- Shared.updateBPStats(); Shared.refreshBPInfo()
- Shared.bpStatus((Mods.BlockConfig and Mods.WorldGrid) and "Siap (Mode Turbo). Posisi & arah dikunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
- Shared.updateFishStats(); Shared.fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
- Shared.updateSurgStats(); Shared.surgInfo("Pasien: -"); Shared.surgStatus("Siap. Nyalakan Auto Surgery lalu Wrench pasien / Surg-E.")
- Shared.updateWorldStats(); Shared.worldInfo("Pos: -"); Shared.worldStatus("Siap. Nyalakan Auto Clear atau Auto Dirt Farm.")
- Shared.refreshTabBadges()
-
- local dragging, dragStart, startPos = false, nil, nil
- header.InputBegan:Connect(function(inp)
-  if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-   dragging = true; dragStart = inp.Position; startPos = main.Position
-   inp.Changed:Connect(function() if inp.UserInputState == Enum.UserInputState.End then dragging = false end end)
-  end
- end)
- track(UserInputService.InputChanged:Connect(function(inp)
-  if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
-   local d = inp.Position - dragStart
-   main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-  end
- end))
- track(UserInputService.InputBegan:Connect(function(inp, gp)
-  if not gp and inp.KeyCode == Enum.KeyCode.RightControl then main.Visible = not main.Visible end
- end))
+local T={
+bg=Color3.fromRGB(18,20,27),hTop=Color3.fromRGB(28,32,44),hBot=Color3.fromRGB(20,23,32),
+card=Color3.fromRGB(27,30,40),hover=Color3.fromRGB(34,38,50),inset=Color3.fromRGB(14,16,22),
+border=Color3.fromRGB(52,58,76),accent=Color3.fromRGB(92,130,255),green=Color3.fromRGB(34,197,94),
+greenSoft=Color3.fromRGB(134,239,172),off=Color3.fromRGB(62,68,86),text=Color3.fromRGB(240,243,250),
+muted=Color3.fromRGB(148,156,178),btn=Color3.fromRGB(45,51,68),red=Color3.fromRGB(220,74,74),
+}
+local function mk(cls,props,par,corner,strokeAlpha)
+local o=Instance.new(cls)
+for k,v in pairs(props)do o[k]=v end
+o.Parent=par
+if corner then local c=Instance.new("UICorner");c.CornerRadius=UDim.new(0,corner);c.Parent=o end
+if strokeAlpha~=nil then
+local s=Instance.new("UIStroke");s.ApplyStrokeMode=Enum.ApplyStrokeMode.Border
+s.Color=T.border;s.Thickness=(strokeAlpha==0.1)and 1.2 or 1;s.Transparency=strokeAlpha;s.Parent=o
 end
-
+return o
+end
+local parent
+pcall(function()if gethui then parent=gethui()end end)
+if not parent then pcall(function()parent=game:GetService("CoreGui")end)end
+local ui=Instance.new("ScreenGui")
+ui.Name="GrowtopiaAutoHub";ui.ResetOnSpawn=false;ui.DisplayOrder=999;ui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+if not pcall(function()ui.Parent=parent end)then ui.Parent=LocalPlayer:WaitForChild("PlayerGui")end
+Shared.ui=ui
+local W,H=376,514
+local main=mk("Frame",{Size=UDim2.fromOffset(W,H),Position=UDim2.new(1,-392,0.5,-H/2),BackgroundColor3=T.bg,BorderSizePixel=0,ClipsDescendants=true},ui,12,0.1)
+local header=mk("Frame",{Size=UDim2.new(1,0,0,44),BackgroundColor3=T.hTop,BorderSizePixel=0},main,12)
+mk("UIGradient",{Rotation=90,Color=ColorSequence.new(T.hTop,T.hBot)},header)
+mk("Frame",{Size=UDim2.new(1,0,0,1),Position=UDim2.new(0,0,1,-1),BackgroundColor3=T.border,BorderSizePixel=0},header)
+mk("Frame",{Size=UDim2.fromOffset(8,8),Position=UDim2.fromOffset(14,18),BackgroundColor3=T.accent,BorderSizePixel=0},header,4)
+mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(28,0),Size=UDim2.new(1,-100,1,0),Font=Enum.Font.GothamBold,Text="Growtopia Auto Hub",TextSize=14,TextColor3=T.text,TextXAlignment=Enum.TextXAlignment.Left},header)
+local body=mk("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(0,44),Size=UDim2.new(1,0,1,-44)},main)
+local collapsed=false
+mk("TextButton",{Size=UDim2.fromOffset(26,26),Position=UDim2.new(1,-64,0,9),BackgroundColor3=T.btn,Font=Enum.Font.GothamBold,Text="-",TextSize=13,TextColor3=T.text,AutoButtonColor=false},header,7).MouseButton1Click:Connect(function()
+collapsed=not collapsed;body.Visible=not collapsed
+TweenService:Create(main,TweenInfo.new(0.18,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{Size=UDim2.fromOffset(W,collapsed and 44 or H)}):Play()
+end)
+mk("TextButton",{Size=UDim2.fromOffset(26,26),Position=UDim2.new(1,-34,0,9),BackgroundColor3=T.red,Font=Enum.Font.GothamBold,Text="X",TextSize=13,TextColor3=T.text,AutoButtonColor=false},header,7).MouseButton1Click:Connect(cleanup)
+local tabBar=mk("Frame",{Position=UDim2.fromOffset(12,10),Size=UDim2.new(1,-24,0,34),BackgroundColor3=T.inset,BorderSizePixel=0},body,9,0.35)
+local pages=mk("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(0,52),Size=UDim2.new(1,0,1,-94)},body)
+local pageBP=mk("Frame",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1)},pages)
+local pageFish=mk("Frame",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Visible=false},pages)
+local pageSurg=mk("Frame",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Visible=false},pages)
+local pageWorld=mk("Frame",{BackgroundTransparency=1,Size=UDim2.fromScale(1,1),Visible=false},pages)
+local tabBtns={}
+local function mkTab(id,txt,xS,wS)
+local b=mk("TextButton",{Position=UDim2.new(xS,3,0,3),Size=UDim2.new(wS,-6,1,-6),Font=Enum.Font.GothamBold,Text=txt,TextSize=11,AutoButtonColor=false},tabBar,7)
+local bg=mk("Frame",{Size=UDim2.fromOffset(6,6),Position=UDim2.new(1,-10,0.5,-3),BackgroundColor3=T.green,Visible=false},b,3)
+tabBtns[id]=b;return b,bg
+end
+local bBP,bFish,bSurg,bWorld
+bBP,Shared.bpTabBadge=mkTab("BP","BFG",0,0.25)
+bFish,Shared.fishTabBadge=mkTab("FISH","Fish",0.25,0.25)
+bSurg,Shared.surgTabBadge=mkTab("SURG","Surgery",0.50,0.25)
+bWorld,Shared.worldTabBadge=mkTab("WORLD","World",0.75,0.25)
+local function switchTab(id)
+pageBP.Visible=(id=="BP");pageFish.Visible=(id=="FISH");pageSurg.Visible=(id=="SURG");pageWorld.Visible=(id=="WORLD")
+for k,b in pairs(tabBtns)do
+local sel=(k==id)
+TweenService:Create(b,TweenInfo.new(0.15,Enum.EasingStyle.Quad),{BackgroundColor3=sel and T.accent or T.inset,TextColor3=sel and Color3.new(1,1,1)or T.muted}):Play()
+b.BackgroundTransparency=sel and 0 or 1
+end
+end
+bBP.MouseButton1Click:Connect(function()switchTab("BP")end)
+bFish.MouseButton1Click:Connect(function()switchTab("FISH")end)
+bSurg.MouseButton1Click:Connect(function()switchTab("SURG")end)
+bWorld.MouseButton1Click:Connect(function()switchTab("WORLD")end)
+switchTab("BP")
+local function mkSwitch(par,y,txt,tbl,key,trackList,onChg)
+local c=mk("TextButton",{Position=UDim2.fromOffset(12,y),Size=UDim2.new(1,-24,0,38),BackgroundColor3=T.card,Text="",AutoButtonColor=false},par,9)
+local st=mk("UIStroke",{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Color=T.border,Thickness=1,Transparency=0.35},c)
+mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,0),Size=UDim2.new(1,-70,1,0),Font=Enum.Font.GothamSemibold,Text=txt,TextSize=13,TextColor3=T.text,TextXAlignment=Enum.TextXAlignment.Left},c)
+local tb=mk("Frame",{Size=UDim2.fromOffset(40,20),Position=UDim2.new(1,-50,0.5,-10),BorderSizePixel=0},c,10)
+local kn=mk("Frame",{Size=UDim2.fromOffset(14,14),BackgroundColor3=Color3.new(1,1,1),BorderSizePixel=0},tb,7)
+local function ref(inst)
+local on=tbl[key]
+local col,kp=on and T.green or T.off,on and UDim2.fromOffset(23,3)or UDim2.fromOffset(3,3)
+st.Color=on and T.green or T.border;st.Transparency=on and 0.45 or 0.35
+if inst then tb.BackgroundColor3=col;kn.Position=kp
+else local ti=TweenInfo.new(0.16,Enum.EasingStyle.Quad,Enum.EasingDirection.Out);TweenService:Create(tb,ti,{BackgroundColor3=col}):Play();TweenService:Create(kn,ti,{Position=kp}):Play()end
+end
+if trackList then table.insert(trackList,function()ref(false)end)end
+ref(true)
+c.MouseEnter:Connect(function()c.BackgroundColor3=T.hover end)
+c.MouseLeave:Connect(function()c.BackgroundColor3=T.card end)
+c.MouseButton1Click:Connect(function()tbl[key]=not tbl[key];ref(false);Shared.refreshTabBadges();if onChg then onChg(tbl[key])end end)
+end
+local function mkStepper(par,y,txt,onD)
+local c=mk("Frame",{Position=UDim2.fromOffset(12,y),Size=UDim2.new(1,-24,0,34),BackgroundColor3=T.card},par,9,0.35)
+mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,0),Size=UDim2.new(0.5,0,1,0),Font=Enum.Font.GothamSemibold,Text=txt,TextSize=12,TextColor3=T.muted,TextXAlignment=Enum.TextXAlignment.Left},c)
+local v=mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.new(1,-126,0,0),Size=UDim2.fromOffset(54,34),Font=Enum.Font.GothamBold,TextSize=13,TextColor3=T.text,TextXAlignment=Enum.TextXAlignment.Center},c)
+mk("TextButton",{Size=UDim2.fromOffset(26,24),Position=UDim2.new(1,-66,0.5,-12),BackgroundColor3=T.btn,Font=Enum.Font.GothamBold,Text="-",TextSize=15,TextColor3=T.text},c,6).MouseButton1Click:Connect(function()onD(-1)end)
+mk("TextButton",{Size=UDim2.fromOffset(26,24),Position=UDim2.new(1,-34,0.5,-12),BackgroundColor3=T.btn,Font=Enum.Font.GothamBold,Text="+",TextSize=15,TextColor3=T.text},c,6).MouseButton1Click:Connect(function()onD(1)end)
+return v
+end
+local function mkLbl(par,x,y,wOff,h,sz,col,bold,wrap)
+return mk("TextLabel",{
+BackgroundTransparency=1,Position=UDim2.fromOffset(x,y),Size=UDim2.new(1,wOff,0,h),
+Font=bold and Enum.Font.GothamBold or Enum.Font.Gotham,TextSize=sz,TextColor3=col,
+TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=wrap and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+TextWrapped=wrap==true,TextTruncate=wrap and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd,
+},par)
+end
+mkSwitch(pageBP,2,"Auto Break",BP,"autoBreak",nil,Shared.bpOnBreakToggle)
+mkSwitch(pageBP,46,"Auto Place",BP,"autoPlace",nil,Shared.bpOnPlaceToggle)
+Shared.slotLabel=mkStepper(pageBP,90,"Slot Hotbar Blok",function(d)Shared.setSlot(BP.slot+d)end)
+Shared.widthLabel=mkStepper(pageBP,130,"Lebar Jangkauan",function(d)Shared.setWidth(BP.width+d)end)
+Shared.setSlot(BP.slot);Shared.setWidth(BP.width)
+local dirCard=mk("Frame",{Position=UDim2.fromOffset(12,170),Size=UDim2.new(1,-24,0,34),BackgroundColor3=T.card},pageBP,9,0.35)
+mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,0),Size=UDim2.fromOffset(72,34),Font=Enum.Font.GothamSemibold,Text="Arah Target",TextSize=12,TextColor3=T.muted,TextXAlignment=Enum.TextXAlignment.Left},dirCard)
+Shared.dirBtn=mk("TextButton",{Position=UDim2.new(0,88,0.5,-12),Size=UDim2.new(1,-154,0,24),Font=Enum.Font.GothamBold,TextSize=11,TextColor3=T.text},dirCard,6)
+Shared.refreshDirBtn();Shared.dirBtn.MouseButton1Click:Connect(Shared.bpToggleDir)
+mk("TextButton",{Position=UDim2.new(1,-62,0.5,-12),Size=UDim2.fromOffset(54,24),BackgroundColor3=T.btn,Font=Enum.Font.GothamBold,Text="Re-Lock",TextSize=11,TextColor3=T.text},dirCard,6).MouseButton1Click:Connect(Shared.bpReLock)
+local modeCard=mk("Frame",{Position=UDim2.fromOffset(12,210),Size=UDim2.new(1,-24,0,34),BackgroundColor3=T.card},pageBP,9,0.35)
+mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,0),Size=UDim2.fromOffset(76,34),Font=Enum.Font.GothamSemibold,Text="Mode BFG",TextSize=12,TextColor3=T.muted,TextXAlignment=Enum.TextXAlignment.Left},modeCard)
+Shared.breakModeBtn=mk("TextButton",{Position=UDim2.new(0,92,0.5,-12),Size=UDim2.new(1,-100,0,24),Font=Enum.Font.GothamBold,TextSize=11,TextColor3=T.text},modeCard,6)
+local function refModeBtn()
+local b=Shared.breakModeBtn
+b.Text=(BP.mode=="TURBO" and "Turbo (Direct Remote)")or(BP.mode=="LEGIT" and "Legit (Auto F -> Klik)")or "Klik Kiri (Slot 1)"
+b.BackgroundColor3=(BP.mode=="TURBO")and Color3.fromRGB(46,86,148)or T.btn
+end
+refModeBtn()
+Shared.breakModeBtn.MouseButton1Click:Connect(function()Shared.bpCycleMode();refModeBtn();Shared.refreshBPInfo()end)
+local bpBox=mk("Frame",{Position=UDim2.fromOffset(12,252),Size=UDim2.new(1,-24,0,92),BackgroundColor3=T.inset},pageBP,9,0.35)
+Shared.bpStatusLabel=mkLbl(bpBox,10,8,-20,36,12,T.text,false,true)
+Shared.bpInfoLabel=mkLbl(bpBox,10,48,-20,16,11,T.accent,false,false)
+Shared.bpStatsLabel=mkLbl(bpBox,10,68,-20,16,12,T.greenSoft,true,false)
+mkLbl(pageBP,14,348,-28,26,11,T.muted,false,true).Text="Target terkunci di titik awal walau bergerak menjauh. RightCtrl: hide/show UI."
+mkSwitch(pageFish,2,"Auto Lempar (Perfect)",Fish,"autoCast",Shared.fishToggleRefreshers,function(on)
+if not on and Shared.fishForceRelease then Shared.fishForceRelease()end
+end)
+mkSwitch(pageFish,44,"Auto Tarik Ikan",Fish,"autoReel",Shared.fishToggleRefreshers,function(on)
+if not on and Shared.fishForceRelease then Shared.fishForceRelease()end
+end)
+mkSwitch(pageFish,86,"Silent Instant Land",Fish,"instantCatch",Shared.fishToggleRefreshers,function(on)
+if on and not Fish.autoReel then Fish.autoReel=true;Shared.refreshFishToggles()end
+end)
+mkSwitch(pageFish,128,"Auto Lempar Ulang",Fish,"autoRecast",Shared.fishToggleRefreshers,function(on)
+if on and not Fish.autoCast then Shared.fishStatus("Nyalakan Auto Lempar juga")
+elseif not on and Shared.fishForceRelease then Shared.fishForceRelease()end
+end)
+local fishBox=mk("Frame",{Position=UDim2.fromOffset(12,174),Size=UDim2.new(1,-24,0,108),BackgroundColor3=T.inset},pageFish,9,0.35)
+Shared.fishStatusLabel=mkLbl(fishBox,10,10,-20,48,12,T.text,false,true)
+Shared.fishStatsLabel=mkLbl(fishBox,10,62,-20,18,12,T.greenSoft,true,false)
+mkLbl(fishBox,10,84,-20,16,11,T.accent,false,false).Text=string.format("Batas Perfect: %.2f  |  Toggle UI: RightCtrl",Mods.PERFECT)
+mkLbl(pageFish,14,290,-28,50,11,T.muted,false,true).Text="Equip pancing, nyalakan toggle, lalu klik air & tahan sekali. Silent Instant Land menyembunyikan bar minigame."
+mkSwitch(pageSurg,2,"Auto Surgery (Direct Remote)",Surg,"autoSolve",Shared.surgToggleRefreshers,Shared.onSurgSolveToggle)
+mkSwitch(pageSurg,46,"Auto Close Hasil",Surg,"autoClose",Shared.surgToggleRefreshers)
+mkSwitch(pageSurg,90,"Auto Wrench Surg-E",Surg,"autoWrench",Shared.surgToggleRefreshers)
+Shared.surgDelayLabel=mkStepper(pageSurg,134,"Jeda Antar Tool",function(d)Shared.setSurgDelay(Surg.delay+d*0.05)end)
+Shared.setSurgDelay(Surg.delay)
+local surgBox=mk("Frame",{Position=UDim2.fromOffset(12,176),Size=UDim2.new(1,-24,0,114),BackgroundColor3=T.inset},pageSurg,9,0.35)
+Shared.surgStatusLabel=mkLbl(surgBox,10,10,-20,44,12,T.text,false,true)
+Shared.surgInfoLabel=mkLbl(surgBox,10,58,-20,16,11,T.accent,false,false)
+Shared.surgStatsLabel=mkLbl(surgBox,10,82,-20,18,12,T.greenSoft,true,false)
+mkLbl(pageSurg,14,298,-28,58,11,T.muted,false,true).Text="Pastikan semua indikator hijau (Clean, Fever None, Asleep, Pulse, Bones) sebelum FIX IT + anti-loop & auto stop stok x0."
+mkSwitch(pageWorld,2,"Auto Clear (Cave/Dirt/Rock/Lava)",WorldCfg,"autoClear",Shared.worldToggleRefreshers,Shared.onClearToggle)
+mkSwitch(pageWorld,46,"Auto Dirt Farm (1 Kosong 1 Dirt)",WorldCfg,"autoDirtFarm",Shared.worldToggleRefreshers,Shared.onDirtFarmToggle)
+mkSwitch(pageWorld,90,"Sisakan Pinggir X=0 & 99",WorldCfg,"leaveMargin",Shared.worldToggleRefreshers)
+local worldBox=mk("Frame",{Position=UDim2.fromOffset(12,138),Size=UDim2.new(1,-24,0,116),BackgroundColor3=T.inset},pageWorld,9,0.35)
+Shared.worldStatusLabel=mkLbl(worldBox,10,10,-20,44,12,T.text,false,true)
+Shared.worldInfoLabel=mkLbl(worldBox,10,58,-20,18,11,T.accent,false,false)
+Shared.worldStatsLabel=mkLbl(worldBox,10,84,-20,18,12,T.greenSoft,true,false)
+mkLbl(pageWorld,14,264,-28,86,11,T.muted,false,true).Text="Legit Punch/Klik + jalan normal. Clear World menghancurkan Cave/Dirt/Rock/Lava. Dirt Farm gali kelang dari Door ke bawah dulu untuk kumpul Dirt, lalu bangun baris ganjil ke atas."
+do
+local afkBtn=mk("TextButton",{Position=UDim2.new(0,12,1,-38),Size=UDim2.new(1,-24,0,30),BackgroundColor3=T.card,Text="",AutoButtonColor=false},body,8)
+local afkSt=mk("UIStroke",{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Color=T.border,Thickness=1,Transparency=0.35},afkBtn)
+Shared.afkSubLabel=mk("TextLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(10,0),Size=UDim2.new(1,-64,1,0),Font=Enum.Font.GothamSemibold,Text="Anti-AFK (Anti Kick Idle)",TextSize=12,TextColor3=T.text,TextXAlignment=Enum.TextXAlignment.Left},afkBtn)
+local atb=mk("Frame",{Size=UDim2.fromOffset(36,18),Position=UDim2.new(1,-44,0.5,-9),BorderSizePixel=0},afkBtn,9)
+local akn=mk("Frame",{Size=UDim2.fromOffset(12,12),BackgroundColor3=Color3.new(1,1,1),BorderSizePixel=0},atb,6)
+local function refAfk()
+local on=Misc.antiAfk
+afkSt.Color=on and T.green or T.border;afkSt.Transparency=on and 0.45 or 0.35
+atb.BackgroundColor3=on and T.green or T.off
+akn.Position=on and UDim2.fromOffset(21,3)or UDim2.fromOffset(3,3)
+end
+refAfk()
+afkBtn.MouseButton1Click:Connect(function()Misc.antiAfk=not Misc.antiAfk;refAfk()end)
+end
+Shared.updateBPStats();Shared.refreshBPInfo()
+Shared.bpStatus((Mods.BlockConfig and Mods.WorldGrid)and "Siap (Mode Turbo). Posisi & arah dikunci saat ON." or "Modul BlockConfig/WorldGrid tidak terbaca.")
+Shared.updateFishStats();Shared.fishStatus("Siap. Nyalakan toggle, lalu klik air dan tahan.")
+Shared.updateSurgStats();Shared.surgInfo("Pasien: -");Shared.surgStatus("Siap. Nyalakan Auto Surgery lalu Wrench pasien / Surg-E.")
+Shared.updateWorldStats();Shared.worldInfo("Pos: -");Shared.worldStatus("Siap. Nyalakan Auto Clear atau Auto Dirt Farm.")
+Shared.refreshTabBadges()
+local dragging,dragStart,startPos=false,nil,nil
+header.InputBegan:Connect(function(inp)
+if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then
+dragging=true;dragStart=inp.Position;startPos=main.Position
+inp.Changed:Connect(function()if inp.UserInputState==Enum.UserInputState.End then dragging=false end end)
+end
+end)
+track(UserInputService.InputChanged:Connect(function(inp)
+if dragging and(inp.UserInputType==Enum.UserInputType.MouseMovement or inp.UserInputType==Enum.UserInputType.Touch)then
+local d=inp.Position - dragStart
+main.Position=UDim2.new(startPos.X.Scale,startPos.X.Offset+d.X,startPos.Y.Scale,startPos.Y.Offset+d.Y)
+end
+end))
+track(UserInputService.InputBegan:Connect(function(inp,gp)
+if not gp and inp.KeyCode==Enum.KeyCode.RightControl then main.Visible=not main.Visible end
+end))
+end
 print("[GrowtopiaAutoHub v4.0] siap dipakai.")
