@@ -944,11 +944,11 @@ do
  local surgBackpack, surgSessionOpen, surgGx, surgGy = {}, false, nil, nil
  local surgState, labKitDone, forceToolNext, countedResult = nil, false, nil, false
  local lastActionAt, lastOpenedAt, failStreak, lastWrenchAt = 0, 0, 0, 0
- local guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
+ local guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0, everCut = false, incDone = false }
 
  local function resetSessionVars()
   surgState = nil; labKitDone = false; forceToolNext = nil; countedResult = false; failStreak = 0
-  guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0 }
+  guards = { antiBioCap = false, antiBioNoDrop = 0, closeAntiBioStop = false, closeAntiNoDrop = 0, antiSeptCap = false, transCap = false, sameTool = nil, sameCount = 0, preFixOps = 0, everCut = false, incDone = false }
  end
 
  local function refreshBag()
@@ -1095,6 +1095,10 @@ do
   local blood, temp, rate, dirt, vis, bleed = st.blood or 100, st.temp or 98.6, st.rate or 0, st.dirt or 0, st.vis or 0, st.bleed or 0
   local inc, needInc, broken, shattered = st.inc or 0, st.needInc, st.broken or 0, st.shattered or 0
   local diagDef = st.diag and DiagByName[st.diag] or nil
+  if inc > 0 then guards.everCut = true end
+  if (needInc ~= nil and needInc > 0 and inc >= needInc) or (st.ultra == true and diagDef and diagDef.fix == false and (diagDef.shattered or 0) > 0 and shattered == 0 and guards.everCut) then
+   guards.incDone = true
+  end
   local needsUltra = not ((st.ultra == true) or (st.broken ~= nil))
   local boneRequired = (st.diag == "Unknown" or st.diag == "") or (diagDef and (diagDef.broken or diagDef.shattered))
   local needsFix = true
@@ -1139,7 +1143,7 @@ do
   end
 
   -- 3. Hentikan bleed awal, bersihkan dirt, tahan bleed >= 2, & obati demam tinggi/climbing
-  if bleed >= 1 and inc == 0 and has("SurgStitches") then
+  if bleed >= 1 and inc == 0 and (bleed >= 2 or blood <= 75 or not (boneRequired and needsUltra)) and has("SurgStitches") then
    return "TOOL", "SurgStitches", "Hentikan pendarahan awal -> Stitches"
   end
   if dirt >= 2 and not guards.antiSeptCap and has("SurgAntiseptic") then
@@ -1154,7 +1158,8 @@ do
   end
 
   -- 4. Pasien sudah Fixed (atau prosedur fix=false selesai): tutup sayatan & rapikan
-  local readyClose = isFixed or (needsFix == false and (not boneRequired or not needsUltra) and broken == 0 and shattered == 0 and (needInc == nil or inc >= needInc))
+  local incMet = guards.incDone or (needInc == nil) or (needInc <= 0) or (inc >= needInc)
+  local readyClose = isFixed or (needsFix == false and (not canFix) and (not boneRequired or not needsUltra) and broken == 0 and shattered == 0 and incMet)
   if readyClose then
    if inc > 0 or bleed > 0 then
     if has("SurgStitches") then return "TOOL", "SurgStitches", "Menutup pasien (" .. inc .. " inc) -> Stitches" end
@@ -1195,6 +1200,9 @@ do
    end
   end
   if broken > 0 then
+   if needsFix == false and inc > 0 and shattered == 0 and has("SurgStitches") then
+    return "TOOL", "SurgStitches", "Jahit setelah Pins -> Stitches"
+   end
    if inc > 0 and (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then
     return "TOOL", "SurgAnesthetic", "Jaga pasien tidur (Splint) -> Anesthetic"
    end
@@ -1203,7 +1211,7 @@ do
   end
 
   -- 7. Sayatan sesuai kebutuhan
-  if needInc ~= nil and inc < needInc then
+  if needInc ~= nil and inc < needInc and not guards.incDone then
    if dirt >= 1 and not guards.antiSeptCap and has("SurgAntiseptic") then return "TOOL", "SurgAntiseptic", "Sterilisasi sebelum sayat -> Antiseptic" end
    if (not isAsleep or resleepCut) and not nearComa and has("SurgAnesthetic") then return "TOOL", "SurgAnesthetic", "Bius sebelum sayatan -> Anesthetic" end
    if not isAsleep then
@@ -1373,8 +1381,12 @@ do
            if (surgBackpack[matchedTool] or 0) > 0 then forceToolNext = matchedTool; failStreak = 0; Shared.surgStatus("Server minta: " .. matchedTool)
            else stopMissing(matchedTool) end
           else
-           Shared.surgStatus(msg)
-           if failStreak >= 5 then surgSessionOpen = false; surgState = nil else task.wait(0.45) end
+           if tid == "SurgLabKit" and prevSt and (prevSt.rate or 0) == 0 and (prevSt.temp or 98.6) <= 100.4 then
+            guards.closeAntiBioStop = true; guards.antiBioCap = true
+           else
+            Shared.surgStatus(msg)
+            if failStreak >= 5 then surgSessionOpen = false; surgState = nil else task.wait(0.45) end
+           end
           end
          end
         else
@@ -1540,9 +1552,9 @@ do
 
  local lastJump, lastWalkX, stuckCheckAt, sweepDir, farmDir = 0, nil, 0, 1, 1
  local skipUntil, lastGoalKey, goalStuckAt = {}, nil, 0
- local tempStep, lastPlaceW, lastClearScan, clearCache = nil, 0, 0, { rem = 0, maxY = -1, gx = nil, gy = nil }
- local heldMoveKey, wPunchHeld, wPunchAttr, wClicking, wClickX, wClickY, wClickCell = nil, false, false, false, 0, 0, nil
- local watchList, aimFailCount = {}, 0
+ local tempStep, lastPlaceW, lastHitW, lastClearScan, clearCache = nil, 0, 0, 0, { rem = 0, maxY = -1, gx = nil, gy = nil }
+ local heldMoveKey, wPunchHeld, wPunchAttr = nil, false, false
+ local watchList = {}
 
  local function wPunchKey()
   local name = LocalPlayer:GetAttribute("Set_punchKey")
@@ -1567,12 +1579,6 @@ do
    end)
   end
  end
- local function wStopClick()
-  if wClicking then
-   Input.sendMouseRaw(false, wClickX, wClickY)
-   wClicking = false; wClickCell = nil
-  end
- end
  local function setWalkDir(dir)
   if UserInputService:GetFocusedTextBox() then dir = 0 end
   local want = (dir == 1 and Enum.KeyCode.D) or (dir == -1 and Enum.KeyCode.A) or nil
@@ -1592,7 +1598,6 @@ do
  local function stopWalk()
   pauseMove()
   wPunchSet(false)
-  wStopClick()
   lastWalkX = nil
  end
  local function triggerJump(hum)
@@ -1608,53 +1613,33 @@ do
   end)
  end
 
- local function isMouseOverCell(gx, gy)
-  local cam = Workspace.CurrentCamera
-  if not (cam and BC) then return false end
-  local m = UserInputService:GetMouseLocation()
-  local ray = cam:ViewportPointToRay(m.X, m.Y)
-  if math.abs(ray.Direction.Z) < 1e-4 then return false end
-  local t = ((BC.PlaneZ or 0) - ray.Origin.Z) / ray.Direction.Z
-  if t < 0 then return false end
-  local p = ray.Origin + ray.Direction * t
-  local cx, cy = BC.WorldToCell(p.X, p.Y)
-  return cx == gx and cy == gy
- end
-
  local function legitBreak(tx, ty, px, py)
   if Shared.ensurePunchTool then Shared.ensurePunchTool() end
-  if tx > px then LocalPlayer:SetAttribute("Facing2DLocal", 1)
-  elseif tx < px then LocalPlayer:SetAttribute("Facing2DLocal", -1) end
-  local dir = (LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1
+  local lookDir = (tx < px) and -1 or (tx > px and 1 or ((LocalPlayer:GetAttribute("Facing2DLocal") == -1) and -1 or 1))
+  LocalPlayer:SetAttribute("Facing2DLocal", lookDir)
+  LocalPlayer:SetAttribute("FaceDir", lookDir)
   local canPunch = (ty == py) and (
-   (tx == px + dir) or
-   (tx == px + 2 * dir and WG.get(px + dir, py, false) == nil and WG.get(px + dir, py, true) == nil)
+   (tx == px + lookDir) or
+   (tx == px + 2 * lookDir and WG.get(px + lookDir, py, false) == nil and WG.get(px + lookDir, py, true) == nil)
   )
   if canPunch then
-   wStopClick()
    wPunchSet(true)
-   aimFailCount = 0
    return "punch"
   end
   wPunchSet(false)
-  pauseMove()
-  if wClicking and wClickCell and wClickCell.x == tx and wClickCell.y == ty and isMouseOverCell(tx, ty) then
-   aimFailCount = 0
-   return "click"
+  local range = getRange()
+  if math.abs(tx - px) > range or math.abs(ty - py) > range then return "out" end
+  local now = os.clock()
+  local hitCd = math.max(0.14, 0.20 * (tonumber(LocalPlayer:GetAttribute("MaladyPunch")) or 1) * (tonumber(LocalPlayer:GetAttribute("BuffPunch")) or 1) + 0.008)
+  if (now - lastHitW) >= hitCd then
+   lastHitW = now
+   LocalPlayer:SetAttribute("PunchCellX", tx)
+   LocalPlayer:SetAttribute("PunchCellY", ty)
+   LocalPlayer:SetAttribute("PunchAt", now)
+   LocalPlayer:SetAttribute("FaceUntil", now + 0.5)
+   BA:FireServer("Hit", tx, ty)
   end
-  wStopClick()
-  if not Shared.aimAt then return "fail", "aimAt tidak ada" end
-  local ok, info = Shared.aimAt(tx, ty)
-  if ok and info then
-   aimFailCount = 0
-   wClickX, wClickY = info.X, info.Y
-   Input.sendMouseRaw(true, wClickX, wClickY)
-   wClicking = true
-   wClickCell = { x = tx, y = ty }
-   return "click"
-  end
-  aimFailCount += 1
-  return "fail", info
+  return "hit"
  end
 
  local function addBreakWatch(tx, ty, kind, frontOnly)
@@ -1827,23 +1812,13 @@ do
    end
   end
 
-  local bMode, aimInfo = nil, nil
+  local bMode = nil
   if best then
    addBreakWatch(best.x, best.y, best.kind, false)
-   bMode, aimInfo = legitBreak(best.x, best.y, px, py)
-   if bMode == "click" then
-    Shared.worldStatus(string.format("Clear [Klik] (%d,%d): %s", best.x, best.y, tostring(best.kind)))
-    return
-   elseif bMode == "punch" then
-    Shared.worldStatus(string.format("Clear [Punch] (%d,%d): %s", best.x, best.y, tostring(best.kind)))
-   else
-    if aimFailCount >= 6 then
-     Shared.worldStatus("Geser UI / arahkan layar ke (" .. best.x .. "," .. best.y .. "): " .. tostring(aimInfo))
-    end
-    return
-   end
+   bMode = legitBreak(best.x, best.y, px, py)
+   Shared.worldStatus(string.format("Clear [%s] (%d,%d): %s", bMode == "punch" and "Punch" or "Hit", best.x, best.y, tostring(best.kind)))
   else
-   wPunchSet(false); wStopClick()
+   wPunchSet(false)
   end
 
   if clearCache.gx and clearCache.gy then
@@ -1952,11 +1927,11 @@ do
     if isFarmBreakable(px + d, py) then
      local bMode = legitBreak(px + d, py, px, py)
      Shared.worldStatus("Buka jalan ke ujung (" .. dropX .. "," .. py .. ")")
-     if bMode == "click" then return end
-     walkToward(dropX, py, true, true, isSolidAt(px + d, py))
+     if isSolidAt(px + d, py) and math.abs((px + d) - px) <= 1 then pauseMove(); return end
+     walkToward(dropX, py, true, true, bMode == "punch")
      return
     end
-    wPunchSet(false); wStopClick()
+    wPunchSet(false)
     Shared.worldStatus(string.format("Menuju ujung X=%d untuk turun ke Y=%d", dropX, aisleY))
     walkToward(dropX, py, true, true, false)
     return
@@ -1971,7 +1946,7 @@ do
     legitBreak(dropX, digY, px, py)
     Shared.worldStatus(string.format("Gali turun ujung (%d,%d)", dropX, digY))
    else
-    wPunchSet(false); wStopClick()
+    wPunchSet(false)
     walkToward(dropX, aisleY, true, false, false)
    end
    return
@@ -1987,7 +1962,7 @@ do
      if d < bestD then bestD = d; holeX = x end
     end
    end
-   wPunchSet(false); wStopClick()
+   wPunchSet(false)
    if holeX and math.abs(px - holeX) > 0 then
     Shared.worldStatus("Cari celah naik ke Y=" .. aisleY .. "...")
     walkToward(holeX, py, true, true, false)
@@ -2046,16 +2021,9 @@ do
   if bTarget then
    addBreakWatch(bTarget.x, bTarget.y, bTarget.fg, true)
    bMode = legitBreak(bTarget.x, bTarget.y, px, py)
-   if bMode == "click" then
-    Shared.worldStatus(string.format("Gali [Klik] (%d,%d): %s", bTarget.x, bTarget.y, tostring(bTarget.fg)))
-    return
-   elseif bMode == "punch" then
-    Shared.worldStatus(string.format("Gali [Punch] (%d,%d): %s", bTarget.x, bTarget.y, tostring(bTarget.fg)))
-   else
-    return
-   end
+   Shared.worldStatus(string.format("Gali [%s] (%d,%d): %s", bMode == "punch" and "Punch" or "Hit", bTarget.x, bTarget.y, tostring(bTarget.fg)))
   else
-   wPunchSet(false); wStopClick()
+   wPunchSet(false)
   end
 
   local goalX, bestD = nil, 1e9
@@ -2132,24 +2100,25 @@ do
   Shared.worldInfo(string.format("Platform Atas Y=%d | Dirt tas: %d | Pos (%d,%d)", curRow, dirtCount, px, py))
 
   if tempStep then
-   if math.abs(tempStep.x - px) > range or math.abs(tempStep.y - py) > range then
-    if py > tempStep.y + 2 then tempStep = nil end
+   if (now - (tempStep.at or now)) > 1.8 or math.abs(tempStep.x - px) > range or math.abs(tempStep.y - py) > range then
+    if py > tempStep.y + 2 or (now - (tempStep.at or now)) > 1.8 then tempStep = nil end
    elseif py >= tempStep.y + 2 then
     local fgT = WG.get(tempStep.x, tempStep.y, false)
     if fgT == "Dirt" then
+     pauseMove()
      addBreakWatch(tempStep.x, tempStep.y, "Dirt", true)
      legitBreak(tempStep.x, tempStep.y, px, py)
      Shared.worldStatus("Hapus pijakan naik sementara...")
      return
     else
-     wPunchSet(false); wStopClick()
+     wPunchSet(false)
      tempStep = nil
     end
    end
   end
 
   if py > curRow + 1 then
-   wPunchSet(false); wStopClick()
+   wPunchSet(false)
    local dropX, bestD = nil, 1e9
    for x = 0, MAX_X do
     if BC.InBounds(x, py - 1) and WG.get(x, py - 1, false) == nil then
@@ -2188,45 +2157,66 @@ do
    return bestX
   end
 
+  local function jumpOnto(tx, ty)
+   local ch2 = LocalPlayer.Character
+   local hrp2 = ch2 and ch2:FindFirstChild("HumanoidRootPart")
+   local hum2 = ch2 and ch2:FindFirstChildOfClass("Humanoid")
+   if not (BC and hrp2 and hum2) then return end
+   local tw = BC.CellToWorld(tx, ty)
+   local dxW = tw.X - hrp2.Position.X
+   if math.abs(dxW) > 0.7 then
+    local d = (dxW > 0) and 1 or -1
+    setWalkDir(d)
+    hum2:Move(Vector3.new(d, 0, 0), false)
+    LocalPlayer:SetAttribute("Facing2DLocal", d)
+   else
+    setWalkDir(0)
+    hum2:Move(Vector3.zero, false)
+   end
+   if py < ty then
+    triggerJump(hum2)
+    if LocalPlayer:GetAttribute("WingDoubleJump") == true and math.abs(dxW) <= 5 then
+     task.delay(0.15, function()
+      if alive and WorldCfg.autoDirtFarm then triggerJump(hum2) end
+     end)
+    end
+   end
+  end
+
   if py < curRow + 1 then
-   local hum = ch:FindFirstChildOfClass("Humanoid")
    local stepRow = (py % 2 ~= PLAT_PARITY) and math.min(curRow, py + 1) or math.min(curRow, py)
    local holeX = pickClimbHole(px, stepRow)
    if py < stepRow then
     local climbX = holeX or math.clamp(px + farmDir, minX, maxX)
     if isFarmBreakable(climbX, stepRow) then
+     pauseMove()
      legitBreak(climbX, stepRow, px, py)
      Shared.worldStatus("Buka jalur naik Y=" .. stepRow)
      return
     elseif isFarmBreakable(climbX, stepRow + 1) then
+     pauseMove()
      legitBreak(climbX, stepRow + 1, px, py)
      Shared.worldStatus("Buka jalur atas Y=" .. (stepRow + 1))
      return
     end
     local adjX = (climbX == 0 and 1) or (climbX == MAX_X and MAX_X - 1) or math.clamp(climbX + ((px >= climbX) and 1 or -1), 0, MAX_X)
     if WG.get(climbX, stepRow - 1, false) == nil and WG.get(climbX, stepRow, false) == nil then
-     if math.abs(px - adjX) > 0 and px == climbX then
-      wPunchSet(false); wStopClick()
-      walkToward(adjX, py, true, true, false)
-      Shared.worldStatus("Geser untuk pasang tangga naik...")
-      return
-     elseif math.abs(px - climbX) > range then
-      wPunchSet(false); wStopClick()
+     if px == climbX or math.abs(px - climbX) > range then
+      wPunchSet(false)
       walkToward(adjX, py, true, true, false)
       Shared.worldStatus("Menuju jalur naik X=" .. climbX)
       return
      else
-      wPunchSet(false); wStopClick()
+      wPunchSet(false); pauseMove()
       if tryPlaceDirt(climbX, stepRow - 1, now) then
-       tempStep = { x = climbX, y = stepRow - 1 }
+       tempStep = { x = climbX, y = stepRow - 1, at = now }
        Shared.worldStatus("Pasang tangga naik Y=" .. (stepRow - 1))
       end
       return
      end
     else
-     wPunchSet(false); wStopClick()
-     walkToward(climbX, stepRow, true, false, false)
-     triggerJump(hum)
+     wPunchSet(false)
+     jumpOnto(climbX, stepRow)
      Shared.worldStatus("Naik ke tangga Y=" .. stepRow .. "...")
      return
     end
@@ -2237,17 +2227,18 @@ do
      elseif WG.get(px - 1, stepRow, false) ~= nil then landX = px - 1 end
     end
     if isFarmBreakable(landX, stepRow + 1) then
+     pauseMove()
      legitBreak(landX, stepRow + 1, px, py)
      Shared.worldStatus("Bersihkan halangan Y=" .. (stepRow + 1))
      return
     end
-    wPunchSet(false); wStopClick()
+    wPunchSet(false)
     if WG.get(landX, stepRow, false) == nil and landX >= minX and landX <= maxX then
+     pauseMove()
      tryPlaceDirt(landX, stepRow, now)
      Shared.worldStatus("Pasang pijakan Y=" .. stepRow)
     else
-     walkToward(landX, stepRow + 1, true, false, false)
-     triggerJump(hum)
+     jumpOnto(landX, stepRow + 1)
      Shared.worldStatus("Naik ke platform Y=" .. (stepRow + 1) .. "...")
     end
     return
@@ -2275,31 +2266,30 @@ do
      addBreakWatch(gx, curRow + 1, fgA, true)
      local bMode = legitBreak(gx, curRow + 1, px, curRow + 1)
      Shared.worldStatus("Bersihkan halangan Y=" .. (curRow + 1))
-     if bMode == "click" then return end
      if bMode == "punch" and isSolidAt(gx, curRow + 1) then pauseMove(); return end
+     return
     elseif gx >= minX and gx <= maxX and (fgP == "Rock" or fgP == "Lava") then
      addBreakWatch(gx, curRow, fgP, true)
+     pauseMove()
      legitBreak(gx, curRow, px, curRow + 1)
      Shared.worldStatus(string.format("Pecah %s di Y=%d", tostring(fgP), curRow))
      return
     end
    end
   end
-  wPunchSet(false); wStopClick()
+  wPunchSet(false)
 
   local placeCandidates = { px + dir, px + 2 * dir, px, px - dir, px - 2 * dir }
-  local placedNow = false
   for _, gx in ipairs(placeCandidates) do
    if gx >= minX and gx <= maxX and math.abs(gx - px) <= range and BC.InBounds(gx, curRow) and WG.get(gx, curRow, false) == nil then
     tryPlaceDirt(gx, curRow, now)
     Shared.worldStatus(string.format("Pasang Dirt (%d,%d)", gx, curRow))
-    placedNow = true
     break
    end
   end
 
-  local aheadFloorEmpty = (curRow > BEDROCK_TOP) and (px + dir >= minX and px + dir <= maxX) and (WG.get(px + dir, curRow, false) == nil)
-  if aheadFloorEmpty and not placedNow then
+  local nextFloorSolid = (curRow <= BEDROCK_TOP) or (px + dir < minX) or (px + dir > maxX) or (WG.get(px + dir, curRow, false) ~= nil)
+  if not nextFloorSolid then
    pauseMove()
   else
    walkToward(targetX, curRow + 1, true, true, false)
@@ -2318,7 +2308,7 @@ do
     local ok, err = pcall(dirtFarmStep)
     if not ok then stopWalk(); Shared.worldStatus("Error Dirt Farm: " .. tostring(err)); task.wait(0.5) end
    elseif not (GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger) then
-    if wPunchHeld or wClicking or heldMoveKey or lastWalkX ~= nil then stopWalk() end
+    if wPunchHeld or heldMoveKey or lastWalkX ~= nil then stopWalk() end
     task.wait(0.15)
    else
     task.wait(0.15)
@@ -2340,7 +2330,7 @@ do
     Shared.refreshGeigerToggles()
    end
    Shared.refreshTabBadges()
-   table.clear(skipUntil); lastClearScan = 0; lastGoalKey = nil; sweepDir = 1; table.clear(watchList); aimFailCount = 0
+   table.clear(skipUntil); lastClearScan = 0; lastGoalKey = nil; sweepDir = 1; table.clear(watchList)
   else
    stopWalk(); Shared.worldStatus("Auto Clear dimatikan")
   end
@@ -2353,7 +2343,7 @@ do
     Shared.refreshGeigerToggles()
    end
    Shared.refreshTabBadges()
-   tempStep = nil; farmDir = 1; table.clear(watchList); aimFailCount = 0; syncDirtBag(true)
+   tempStep = nil; farmDir = 1; table.clear(watchList); syncDirtBag(true)
   else
    stopWalk(); Shared.worldStatus("Auto Dirt Farm dimatikan")
   end
