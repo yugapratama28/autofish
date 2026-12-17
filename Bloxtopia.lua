@@ -189,32 +189,31 @@ do
  -- ========== SPEED CONFIGURATION (Engine A) ==========
  local BPSpeed = {
   -- Turbo mode (Direct Remote)
-  turboHitCdMin = 0.04,          -- Min hit cooldown turbo (default 0.06)
-  turboPlaceCd = 0.08,           -- Place cooldown turbo (default 0.125)
+  turboHitCdMin = 0.04,
+  turboPlaceCd = 0.125,
   -- Legit mode (KeyPunch + Click)
-  legitHitCdMin = 0.05,          -- Min hit cooldown legit
-  legitPlaceCd = 0.15,           -- Place cooldown legit
+  legitHitCdMin = 0.05,
+  legitPlaceCd = 0.15,
   -- Click mode
-  clickAimRetryDelay = 0.15,     -- Delay retry aim (default 0.3)
+  clickAimRetryDelay = 0.15,
   -- Auto stage thresholds
-  stage1Timeout = 1.5,           -- Stage 1 -> 2 (default 2.2)
-  stage2Timeout = 1.5,           -- Stage 2 -> 3 (default 2.2)
+  stage1Timeout = 1.5,
+  stage2Timeout = 1.5,
   -- Place timeout
-  placeTimeout = 1.2,            -- Place timeout (default 1.8)
+  placeTimeout = 1.2,
   -- Slot cache
-  slotSwitchDelay = 0.06,        -- Delay switch slot (default 0.08)
-  slotVerifyDelay = 0.15,        -- Verify item in slot (default 0.25)
+  slotSwitchDelay = 0.06,
+  slotVerifyDelay = 0.15,
  }
  -- ===================================================
 
- -- FIX: Daftar blok khusus yang butuh penanganan khusus (Fish Tank, Sign, dll)
  local SpecialBreakBlocks = {
   FishTank = true, FishTank_1 = true, FishTank_2 = true, FishTank_3 = true,
   FishTank_4 = true, FishTank_5 = true, FishTank_6 = true, FishTank_7 = true,
   FishTank_8 = true, FishTank_9 = true, FishTank_10 = true,
   Sign = true, Sign_1 = true, Sign_2 = true, Sign_3 = true,
-  -- Tambahkan blok khusus lain di sini jika perlu
  }
+ local lastKnownSlotId = {}
 
  local function clearSlotCache() table.clear(slotCache) end
  if Mods.BackpackSync then track(Mods.BackpackSync.OnClientEvent:Connect(clearSlotCache)) end
@@ -274,7 +273,26 @@ do
   Input.tapKey(Input.slotKeyCode(BP.slot)); task.wait(BPSpeed.slotSwitchDelay)
   return LocalPlayer:GetAttribute("HotbarTool") == "Item"
  end
+ local function getHotbarSlotId(slot)
+  local raw = LocalPlayer:GetAttribute("HotbarSlots")
+  if typeof(raw) == "string" and raw ~= "" then
+   local idx = 1
+   for item in string.gmatch(raw .. ",", "([^,]*),") do
+    if idx == slot - 1 then
+     return (item ~= "") and item or nil
+    end
+    idx += 1
+   end
+  end
+  return nil
+ end
+
  local function getPlaceItemId()
+  local hs = getHotbarSlotId(BP.slot)
+  if hs then
+   slotCache[BP.slot] = hs; lastKnownSlotId[BP.slot] = hs
+   return hs
+  end
   if slotCache[BP.slot] then return slotCache[BP.slot] end
   Input.tapKey(Input.slotKeyCode(BP.slot))
   task.wait(BPSpeed.slotSwitchDelay)
@@ -284,7 +302,9 @@ do
    task.wait(0.02)
   end
   local held = LocalPlayer:GetAttribute("HotbarItem")
-  if LocalPlayer:GetAttribute("HotbarTool") == "Item" and held then slotCache[BP.slot] = held; return held end
+  if LocalPlayer:GetAttribute("HotbarTool") == "Item" and held then
+   slotCache[BP.slot] = held; lastKnownSlotId[BP.slot] = held; return held
+  end
   return nil
  end
 
@@ -356,7 +376,10 @@ do
  -- FIX: Fungsi untuk cek apakah blok adalah blok khusus (Fish Tank, Sign, dll)
  local function isSpecialBlock(blockId)
   if not blockId then return false end
-  return SpecialBreakBlocks[blockId] == true
+  if SpecialBreakBlocks[blockId] then return true end
+  local def = BC and BC.ById and BC.ById[blockId]
+  if def and (def.FishTank or def.TankPort) then return true end
+  return string.find(tostring(blockId), "FishTank", 1, true) ~= nil
  end
 
  -- FIX: Fungsi untuk break blok khusus via remote (Fish Tank, Sign dll butuh Hit remote langsung)
@@ -388,7 +411,7 @@ do
   if BP.autoPlace then
    local idHeld = slotCache[BP.slot]
    if not idHeld then
-    idHeld = getPlaceItemId()
+    idHeld = getPlaceItemId() or lastKnownSlotId[BP.slot]
    end
    if idHeld and BC.ById and BC.ById[idHeld] then
     Shared.activeLayerIsBack = (BC.ById[idHeld].Layer == "Back")
@@ -545,7 +568,12 @@ do
     if mode == "TURBO" then
      if not BA then Shared.bpStatus("BlockAction tidak ada"); return end
      local itemId = getPlaceItemId()
-     if not itemId then Shared.bpStatus("Slot " .. BP.slot .. " kosong / habis"); task.wait(0.25); return end
+     if not itemId then
+      if BP.autoBreak and anyOcc then
+       bpPhase = "break"; breakStallStart = now; lastOccs = occs; return
+      end
+      Shared.bpStatus("Slot " .. BP.slot .. " kosong / habis"); task.wait(0.2); return
+     end
      local def = BC.ById and BC.ById[itemId]
      if def and def.Usable and not def.SprayHours and not def.Bait then Shared.bpStatus("Item slot " .. BP.slot .. " bukan blok"); task.wait(0.25); return end
      if (now - lastPlace) >= placeCd then
@@ -1700,7 +1728,12 @@ do
    if math.abs(hrp.Position.X - lastWalkX) < SpeedConfig.dirtStuckThreshold then shouldJump = true end
    lastWalkX = hrp.Position.X; stuckCheckAt = now
   end
-  if shouldJump then triggerJump(hum) end
+  if shouldJump then
+   triggerJump(hum)
+   if isSolidAt(px + dir, py + 1) and LocalPlayer:GetAttribute("WingDoubleJump") == true then
+    task.delay(0.16, function() if alive and heldMoveKey then triggerJump(hum) end end)
+   end
+  end
   return false
  end
 
@@ -2392,6 +2425,7 @@ do
  end
 
  local lastEquipAt, lastChargerUse, patrolDir, patrolOriginX, patrolStX, patrolStAt = 0, 0, 1, nil, nil, 0
+ local patrolEscapeUntil, patrolEscapeDir = 0, 1
  local stillUntil, stillCooldown, sweepIdx = 0, 0, 1
  local huntDirX, huntDirY, stTime, stPosX = 1, 1, 0, nil
  local bestNear, bestX, bestY = 1e9, nil, nil
@@ -2584,13 +2618,52 @@ do
      return
     end
     if not patrolOriginX then patrolOriginX = px; patrolStX = hrp.Position.X; patrolStAt = now end
+    local leftBlk = Shared.worldSolid(px - 1, py)
+    local rightBlk = Shared.worldSolid(px + 1, py)
+    if now < patrolEscapeUntil then
+     local escX = math.clamp(px + patrolEscapeDir * 5, 1, MAX_X - 1)
+     Shared.worldWalk(escX, py + 2, true, false, false)
+     Shared.geigerStatus(string.format("Cari jalan lain (%d%%)...", pct))
+     return
+    end
+    if leftBlk and rightBlk then
+     local canHopR = not Shared.worldSolid(px, py + 1) and not Shared.worldSolid(px + 1, py + 1)
+     local canHopL = not Shared.worldSolid(px, py + 1) and not Shared.worldSolid(px - 1, py + 1)
+     if canHopR or canHopL then
+      patrolEscapeDir = (patrolDir == 1 and canHopR) and 1 or (patrolDir == -1 and canHopL and -1) or (canHopR and 1 or -1)
+      patrolDir = patrolEscapeDir
+      patrolEscapeUntil = now + 0.65
+      patrolOriginX = nil
+      Shared.worldJump(hum)
+      Shared.worldWalk(math.clamp(px + patrolEscapeDir * 5, 1, MAX_X - 1), py + 2, true, false, false)
+      Shared.geigerStatus(string.format("Lompat keluar halangan (%d%%)...", pct))
+      return
+     elseif moveVertical(px, py, py + 4, 1) then
+      patrolOriginX = nil
+      Shared.geigerStatus(string.format("Naik cari jalur lain (%d%%)...", pct))
+      return
+     end
+    end
     local leftX = math.clamp(patrolOriginX - 10, 2, MAX_X - 2)
     local rightX = math.clamp(patrolOriginX + 10, 2, MAX_X - 2)
     local goalX = (patrolDir == 1) and rightX or leftX
-    if math.abs(px - goalX) <= 1 or Shared.worldSolid(px + patrolDir, py) then
+    local aheadBlocked = Shared.worldSolid(px + patrolDir, py)
+    local oppBlocked = Shared.worldSolid(px - patrolDir, py)
+    if aheadBlocked and not Shared.worldSolid(px, py + 1) and not Shared.worldSolid(px + patrolDir, py + 1) and oppBlocked then
+     patrolEscapeDir = patrolDir
+     patrolEscapeUntil = now + 0.65
+     patrolOriginX = nil
+     Shared.worldJump(hum)
+    elseif math.abs(px - goalX) <= 1 or aheadBlocked then
      patrolDir = -patrolDir; patrolStX = hrp.Position.X; patrolStAt = now
     elseif patrolStX and (now - patrolStAt) >= 1.2 then
-     if math.abs(hrp.Position.X - patrolStX) < 0.8 then patrolDir = -patrolDir end
+     if math.abs(hrp.Position.X - patrolStX) < 0.8 then
+      if aheadBlocked and not Shared.worldSolid(px, py + 1) and not Shared.worldSolid(px + patrolDir, py + 1) then
+       patrolEscapeDir = patrolDir; patrolEscapeUntil = now + 0.65; patrolOriginX = nil; Shared.worldJump(hum)
+      else
+       patrolDir = -patrolDir
+      end
+     end
      patrolStX = hrp.Position.X; patrolStAt = now
     end
     goalX = (patrolDir == 1) and rightX or leftX
@@ -2818,7 +2891,7 @@ do
   if on then
    WorldCfg.autoClear = false; WorldCfg.autoDirtFarm = false
    Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-   patrolOriginX = nil; patrolStX = nil; syncGBag(true)
+   patrolOriginX = nil; patrolStX = nil; patrolEscapeUntil = 0; syncGBag(true)
   elseif not (GeigerCfg.autoHunt or GeigerCfg.autoWalkCharge or GeigerCfg.autoCharger) then
    Shared.worldStopWalk(); Shared.geigerStatus(label .. " dimatikan")
   end
