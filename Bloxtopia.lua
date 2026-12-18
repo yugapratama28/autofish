@@ -47,8 +47,8 @@ local Fish = { autoCast = false, autoReel = true, instantCatch = true, autoRecas
 local fishStats = { casts = 0, perfect = 0, caught = 0, lost = 0 }
 local Surg = { autoSolve = false, autoClose = true, autoWrench = false, delay = 0.75 }
 local surgStats = { success = 0, fail = 0, actions = 0 }
-local WorldCfg = { autoClear = false, autoDirtFarm = false, leaveMargin = true }
-local worldStats = { cleared = 0, dirtPlaced = 0 }
+local WorldCfg = { autoClear = false, autoDirtFarm = false, autoDirtSeed = true, leaveMargin = true }
+local worldStats = { cleared = 0, dirtPlaced = 0, seedPlanted = 0, harvested = 0 }
 local GeigerCfg = { autoHunt = false, autoWalkCharge = false, autoCharger = false }
 local geigerStats = { found = 0, charged = 0, lastReward = "-" }
 local Misc = { antiAfk = true, afkCount = 0 }
@@ -159,7 +159,9 @@ do
  function Shared.worldStatus(t) if Shared.worldStatusLabel then Shared.worldStatusLabel.Text = "Status: " .. t end end
  function Shared.worldInfo(t) if Shared.worldInfoLabel then Shared.worldInfoLabel.Text = t end end
  function Shared.updateWorldStats()
-  if Shared.worldStatsLabel then Shared.worldStatsLabel.Text = string.format("Hancur: %d  |  Pasang Dirt: %d", worldStats.cleared, worldStats.dirtPlaced) end
+  if Shared.worldStatsLabel then
+   Shared.worldStatsLabel.Text = string.format("Hancur:%d | Dirt:%d | Tanam:%d | Panen:%d", worldStats.cleared, worldStats.dirtPlaced, worldStats.seedPlanted, worldStats.harvested)
+  end
  end
  function Shared.geigerStatus(t) if Shared.geigerStatusLabel then Shared.geigerStatusLabel.Text = "Status: " .. t end end
  function Shared.geigerInfo(t) if Shared.geigerInfoLabel then Shared.geigerInfoLabel.Text = t end end
@@ -1513,19 +1515,60 @@ do
   end
  end
 
- local dirtCount, lastBagSync = 0, 0
+ local PlatOrder = { "WoodPlatform", "CloudPlatform", "CandyCanePlatform", "SlimePlatform", "CarnivalPlatform", "Ladder", "CarnivalLadders", "ClimbingVine" }
+ local PlatSet = {}
+ for _, id in ipairs(PlatOrder) do PlatSet[id] = true end
+ if BC and BC.ById then
+  for id, def in pairs(BC.ById) do
+   if typeof(def) == "table" and def.Placeable and def.Solid == false and not PlatSet[id] then
+    local lid = string.lower(tostring(id))
+    if string.find(lid, "platform", 1, true) or string.find(lid, "ladder", 1, true) then
+     PlatSet[id] = true
+     table.insert(PlatOrder, id)
+    end
+   end
+  end
+ end
+
+ local dirtCount, seedCount, platBag, lastBagSync = 0, 0, {}, 0
+ local function applyBagData(d)
+  if typeof(d) ~= "table" then return end
+  dirtCount = tonumber(d.Dirt) or 0
+  seedCount = tonumber(d.DirtSeed) or 0
+  for _, id in ipairs(PlatOrder) do
+   platBag[id] = tonumber(d[id]) or 0
+  end
+ end
  local function syncDirtBag(force)
   if not BGet then return end
-  if not force and (os.clock() - lastBagSync) < 2.5 then return end
+  if not force and (os.clock() - lastBagSync) < 2.2 then return end
   lastBagSync = os.clock()
   local ok, data = pcall(function() return BGet:InvokeServer() end)
-  if ok and typeof(data) == "table" then dirtCount = tonumber(data.Dirt) or 0 end
+  if ok then applyBagData(data) end
  end
- if BSync then track(BSync.OnClientEvent:Connect(function(d) if typeof(d) == "table" then dirtCount = tonumber(d.Dirt) or 0 end end)) end
+ if BSync then track(BSync.OnClientEvent:Connect(applyBagData)) end
+
+ local function getPlatItem()
+  local total = 0
+  local bestId = nil
+  for _, id in ipairs(PlatOrder) do
+   local c = platBag[id] or 0
+   if c > 0 then
+    total += c
+    if not bestId then bestId = id end
+   end
+  end
+  return bestId, total
+ end
 
  local function getRange()
   local base = (BC and BC.ActionRange) or 2
   return math.clamp(base + math.clamp(tonumber(LocalPlayer:GetAttribute("HitRangeBonus")) or 0, 0, 3), 1, 5)
+ end
+ local function isPlatformAt(gx, gy)
+  if not (BC and WG and BC.InBounds(gx, gy)) then return false end
+  local fg = WG.get(gx, gy, false)
+  return fg ~= nil and PlatSet[fg] == true
  end
  local function isSolidAt(gx, gy)
   if not (BC and WG and BC.InBounds(gx, gy)) then return true end
@@ -1534,6 +1577,9 @@ do
   local def = BC.ById and BC.ById[fg]
   if def and (def.Walkthrough or def.Solid == false) then return false end
   return true
+ end
+ local function hasStandFloor(gx, gy)
+  return isSolidAt(gx, gy) or isPlatformAt(gx, gy)
  end
  local function cellClearKind(gx, gy)
   if not (BC and WG and BC.InBounds(gx, gy)) then return nil end
@@ -1553,6 +1599,7 @@ do
  local lastJump, lastWalkX, stuckCheckAt, sweepDir, farmDir = 0, nil, 0, 1, 1
  local skipUntil, lastGoalKey, goalStuckAt = {}, nil, 0
  local tempStep, lastPlaceW, lastHitW, lastClearScan, clearCache = nil, 0, 0, 0, { rem = 0, maxY = -1, gx = nil, gy = nil }
+ local farmPlatX, farmDoors, activeHarvest, pickupTarget, pickupUntil, lastBreakActivity = nil, {}, nil, nil, 0, 0
  local heldMoveKey, wPunchHeld, wPunchAttr = nil, false, false
  local watchList = {}
 
@@ -1841,25 +1888,81 @@ do
   end
  end
 
- local function tryPlaceDirt(gx, gy, now)
-  if dirtCount <= 0 or not BC.InBounds(gx, gy) or WG.get(gx, gy, false) ~= nil then return false end
+ local function tryPlaceItem(gx, gy, itemId, now)
+  if not BC.InBounds(gx, gy) or WG.get(gx, gy, false) ~= nil then return false end
   if (now - lastPlaceW) >= SpeedConfig.dirtPlaceCd then
    lastPlaceW = now
-   BA:FireServer("Place", gx, gy, "Dirt")
-   dirtCount = math.max(0, dirtCount - 1)
-   worldStats.dirtPlaced += 1
+   BA:FireServer("Place", gx, gy, itemId)
+   if itemId == "Dirt" then
+    dirtCount = math.max(0, dirtCount - 1)
+    worldStats.dirtPlaced += 1
+   elseif itemId == "DirtSeed" then
+    seedCount = math.max(0, seedCount - 1)
+    worldStats.seedPlanted += 1
+   elseif PlatSet[itemId] then
+    platBag[itemId] = math.max(0, (platBag[itemId] or 1) - 1)
+   end
    Shared.updateWorldStats()
+   return true
   end
-  return true
+  return false
  end
 
- local function findNextLowerAisle(minX, maxX)
+ local function tryPlaceDirt(gx, gy, now)
+  if dirtCount <= 0 then return false end
+  return tryPlaceItem(gx, gy, "Dirt", now)
+ end
+
+ local function refreshDoorCols()
+  table.clear(farmDoors)
+  local blks = Workspace:FindFirstChild("Blocks")
+  if blks then
+   for _, b in ipairs(blks:GetChildren()) do
+    local tid = b:GetAttribute("TypeId")
+    local def = tid and BC and BC.ById and BC.ById[tid]
+    if tid == "MainDoor" or (def and def.Door) then
+     local gx = b:GetAttribute("GX")
+     local gy = b:GetAttribute("GY")
+     if typeof(gx) == "number" and gy == DOOR_ROW then
+      for dx = -2, 2 do farmDoors[gx + dx] = true end
+     end
+    end
+   end
+  end
+ end
+
+ local function pickFarmPlatCol(px)
+  local c0, c1 = 0, 0
+  for y = BEDROCK_TOP + 2, MAX_PLAT, 2 do
+   if isPlatformAt(0, y) then c0 += 1 end
+   if isPlatformAt(MAX_X, y) then c1 += 1 end
+  end
+  if c0 ~= c1 then return (c0 > c1) and 0 or MAX_X end
+  return (math.abs(px - 0) <= math.abs(px - MAX_X)) and 0 or MAX_X
+ end
+
+ local function getDirtBounds(platX)
   local margin = WorldCfg.leaveMargin
+  local dMinX = (margin or platX == 0) and 1 or 0
+  local dMaxX = (margin or platX == MAX_X) and (MAX_X - 1) or MAX_X
+  return dMinX, dMaxX
+ end
+
+ local function findNextLowerAisle(minX, maxX, platX, hasPlat)
+  local margin = WorldCfg.leaveMargin
+  local otherX = (platX == 0) and MAX_X or 0
   for aisleY = SURFACE_PLAT - 1, BEDROCK_TOP + 1, -2 do
    local platY = aisleY - 1
+   local upY = aisleY + 1
+   if hasPlat and upY >= BEDROCK_TOP + 2 then
+    local fgP = WG.get(platX, upY, false)
+    if (fgP == nil or isFarmBreakable(platX, upY)) and not isPlatformAt(platX, upY) then
+     return aisleY
+    end
+   end
    for x = 0, MAX_X do
     if isFarmBreakable(x, aisleY) then return aisleY end
-    if margin and (x == 0 or x == MAX_X) and isFarmBreakable(x, aisleY + 1) then return aisleY end
+    if margin and x == otherX and isFarmBreakable(x, upY) then return aisleY end
    end
    for x = minX, maxX do
     local fg = WG.get(x, platY, false)
@@ -1873,14 +1976,22 @@ do
   return nil
  end
 
- local function findNextUpperPlat(minX, maxX)
+ local function findNextUpperPlat(minX, maxX, platX, hasPlat)
   for y = BEDROCK_TOP, SURFACE_PLAT, 2 do
+   if hasPlat and y >= BEDROCK_TOP + 2 then
+    local fgP = WG.get(platX, y, false)
+    if (fgP == nil or isFarmBreakable(platX, y)) and not isPlatformAt(platX, y) then return y end
+   end
    for x = minX, maxX do
     local fg = WG.get(x, y, false)
     if fg == "Rock" or fg == "Lava" or (dirtCount > 0 and fg == nil) then return y end
    end
   end
   for y = SURFACE_PLAT + 2, MAX_PLAT, 2 do
+   if hasPlat and y >= BEDROCK_TOP + 2 then
+    local fgP = WG.get(platX, y, false)
+    if (fgP == nil or isFarmBreakable(platX, y)) and not isPlatformAt(platX, y) then return y end
+   end
    for x = minX, maxX do
     local fg = WG.get(x, y, false)
     if fg == nil or fg == "Rock" or fg == "Lava" then return y end
@@ -1889,14 +2000,64 @@ do
   return nil
  end
 
- local function pickDropCol(px, py, targetY)
-  local candidates = { 0, MAX_X }
-  local ordered = (math.abs(px - 0) <= math.abs(px - MAX_X)) and { 0, MAX_X } or { MAX_X, 0 }
-  for _, sx in ipairs(ordered) do
+ local function scanTrees(px, py)
+  local treeMap, readyTree, bestD = {}, nil, 1e9
+  local trees = Workspace:FindFirstChild("Trees")
+  if not trees then return treeMap, nil end
+  local nowS = Workspace:GetServerTimeNow()
+  if nowS < 1e9 then nowS = os.time() end
+  for _, t in ipairs(trees:GetChildren()) do
+   local gx, gy = t:GetAttribute("GX"), t:GetAttribute("GY")
+   if typeof(gx) == "number" and typeof(gy) == "number" and BC.InBounds(gx, gy) then
+    treeMap[gx .. "," .. gy] = t
+    if t:GetAttribute("BlockId") == "Dirt" then
+     local readyAt = tonumber(t:GetAttribute("ReadyAt")) or 0
+     local stage = tonumber(t:GetAttribute("Stage")) or 0
+     if (readyAt > 0 and nowS >= readyAt) or stage >= 3 then
+      local d = math.abs(gx - px) + math.abs(gy - py) * 18
+      if d < bestD then bestD = d; readyTree = { x = gx, y = gy, node = t } end
+     end
+    end
+   end
+  end
+  return treeMap, readyTree
+ end
+
+ local function findPlantSpot(px, py, minX, maxX, platX, treeMap, lowerAisle)
+  local best, bestScore = nil, 1e9
+  local minSafeY = lowerAisle and (lowerAisle + 2) or (BEDROCK_TOP + 1)
+  for y = DOOR_ROW, BEDROCK_TOP + 1, -2 do
+   if y >= minSafeY then
+    for x = minX, maxX do
+     if x ~= platX and not (y == DOOR_ROW and farmDoors[x]) then
+      if WG.get(x, y, false) == nil and not treeMap[x .. "," .. y] and WG.get(x, y - 1, false) == "Dirt" then
+       local sc = math.abs(y - DOOR_ROW) * 100 + ((y ~= py) and 220 or 0) + math.abs(x - px)
+       if sc < bestScore then bestScore = sc; best = { x = x, y = y } end
+      end
+     end
+    end
+   end
+  end
+  if best then return best end
+  for y = DOOR_ROW + 2, MAX_PLAT + 1, 2 do
+   for x = minX, maxX do
+    if x ~= platX and WG.get(x, y, false) == nil and not treeMap[x .. "," .. y] and WG.get(x, y - 1, false) == "Dirt" then
+     local sc = math.abs(y - DOOR_ROW) * 100 + ((y ~= py) and 220 or 0) + math.abs(x - px)
+     if sc < bestScore then bestScore = sc; best = { x = x, y = y } end
+    end
+   end
+  end
+  return best
+ end
+
+ local function pickDropCol(px, py, targetY, platX)
+  local otherX = (platX == 0) and MAX_X or 0
+  local order = { otherX, platX }
+  for _, sx in ipairs(order) do
    local blocked = false
    for y = py - 1, targetY, -1 do
     local fg = WG.get(sx, y, false)
-    if fg ~= nil and not isFarmBreakable(sx, y) then blocked = true; break end
+    if (fg ~= nil and not isFarmBreakable(sx, y)) or isPlatformAt(sx, y) then blocked = true; break end
    end
    if not blocked then return sx end
   end
@@ -1905,72 +2066,168 @@ do
    local blocked = false
    for y = py - 1, targetY, -1 do
     local fg = WG.get(x, y, false)
-    if fg ~= nil and not isFarmBreakable(x, y) then blocked = true; break end
+    if (fg ~= nil and not isFarmBreakable(x, y)) or isPlatformAt(x, y) then blocked = true; break end
    end
    if not blocked then
     local d = math.abs(x - px)
     if d < bestD then bestD = d; bestX = x end
    end
   end
-  return bestX or candidates[1]
+  return bestX or otherX
  end
 
- local function carveLowerStep(aisleY, px, py, minX, maxX, range, now)
-  local platY = aisleY - 1
-  local margin = WorldCfg.leaveMargin
-  Shared.worldInfo(string.format("Gali Kelang Y=%d | Dirt tas: %d | Pos (%d,%d)", aisleY, dirtCount, px, py))
+ local function jumpOnto(tx, ty, py)
+  local ch2 = LocalPlayer.Character
+  local hrp2 = ch2 and ch2:FindFirstChild("HumanoidRootPart")
+  local hum2 = ch2 and ch2:FindFirstChildOfClass("Humanoid")
+  if not (BC and hrp2 and hum2) then return end
+  local tw = BC.CellToWorld(tx, ty)
+  local dxW = tw.X - hrp2.Position.X
+  if math.abs(dxW) > 0.7 then
+   local d = (dxW > 0) and 1 or -1
+   setWalkDir(d)
+   hum2:Move(Vector3.new(d, 0, 0), false)
+   LocalPlayer:SetAttribute("Facing2DLocal", d)
+  else
+   setWalkDir(0)
+   hum2:Move(Vector3.zero, false)
+  end
+  if py < ty then
+   triggerJump(hum2)
+   if LocalPlayer:GetAttribute("WingDoubleJump") == true and math.abs(dxW) <= 5 then
+    task.delay(0.15, function()
+     if alive and WorldCfg.autoDirtFarm then triggerJump(hum2) end
+    end)
+   end
+  end
+ end
 
-  if py > aisleY then
-   local dropX = pickDropCol(px, py, aisleY)
+ local function navigateVert(targetStandY, px, py, platX, minX, maxX, range, now, label)
+  local platId = getPlatItem()
+  if py > targetStandY then
+   local dropX = pickDropCol(px, py, targetStandY, platX)
    if math.abs(px - dropX) > 0 then
     local d = (dropX > px) and 1 or -1
     if isFarmBreakable(px + d, py) then
      local bMode = legitBreak(px + d, py, px, py)
-     Shared.worldStatus("Buka jalan ke ujung (" .. dropX .. "," .. py .. ")")
+     lastBreakActivity = now
+     Shared.worldStatus("Buka jalur ke (" .. dropX .. "," .. py .. ")")
      if isSolidAt(px + d, py) and math.abs((px + d) - px) <= 1 then pauseMove(); return end
      walkToward(dropX, py, true, true, bMode == "punch")
      return
     end
     wPunchSet(false)
-    Shared.worldStatus(string.format("Menuju ujung X=%d untuk turun ke Y=%d", dropX, aisleY))
     walkToward(dropX, py, true, true, false)
+    Shared.worldStatus(string.format("%s: turun via X=%d", label, dropX))
     return
    end
    local digY = nil
-   for y = py - 1, math.max(aisleY, py - range), -1 do
+   for y = py - 1, math.max(targetStandY, py - range), -1 do
     if isFarmBreakable(dropX, y) then digY = y; break end
    end
    if digY then
     local fg = WG.get(dropX, digY, false)
     addBreakWatch(dropX, digY, fg, true)
     legitBreak(dropX, digY, px, py)
-    Shared.worldStatus(string.format("Gali turun ujung (%d,%d)", dropX, digY))
+    lastBreakActivity = now
+    Shared.worldStatus(string.format("%s: gali turun (%d,%d)", label, dropX, digY))
    else
     wPunchSet(false)
-    walkToward(dropX, aisleY, true, false, false)
+    walkToward(dropX, targetStandY, true, false, false)
    end
    return
   end
 
-  if py < aisleY then
-   local ch = LocalPlayer.Character
-   local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-   local holeX, bestD = nil, 1e9
-   for x = 0, MAX_X do
-    if WG.get(x, py + 1, false) == nil and WG.get(x, py + 2, false) == nil then
-     local d = math.abs(x - px) + ((x == 0 or x == MAX_X) and -50 or 0)
-     if d < bestD then bestD = d; holeX = x end
-    end
-   end
-   wPunchSet(false)
-   if holeX and math.abs(px - holeX) > 0 then
-    Shared.worldStatus("Cari celah naik ke Y=" .. aisleY .. "...")
-    walkToward(holeX, py, true, true, false)
+  -- Naik ke targetStandY melewati kolom platX (atau tempStep fallback jika plat habis)
+  local curFloor = py - 1
+  local stepRow = curFloor + ((curFloor % 2 == PLAT_PARITY) and 2 or 1)
+  stepRow = math.clamp(stepRow, BEDROCK_TOP + 2, MAX_PLAT)
+  if isFarmBreakable(platX, stepRow) then
+   pauseMove()
+   legitBreak(platX, stepRow, px, py)
+   lastBreakActivity = now
+   Shared.worldStatus("Bersihkan ujung plat Y=" .. stepRow)
+   return
+  elseif isFarmBreakable(platX, stepRow + 1) then
+   pauseMove()
+   legitBreak(platX, stepRow + 1, px, py)
+   lastBreakActivity = now
+   Shared.worldStatus("Bersihkan ruang atas plat Y=" .. (stepRow + 1))
+   return
+  end
+
+  local hasPlatHere = hasStandFloor(platX, stepRow)
+  if not hasPlatHere and platId then
+   local adjX = (platX == 0) and 1 or (MAX_X - 1)
+   if math.abs(px - platX) > range then
+    wPunchSet(false)
+    walkToward(adjX, py, true, true, false)
+    Shared.worldStatus(string.format("%s: ke ujung X=%d pasang plat", label, platX))
    else
-    triggerJump(hum)
-    Shared.worldStatus("Naik ke lorong Y=" .. aisleY .. "...")
+    wPunchSet(false); pauseMove()
+    tryPlaceItem(platX, stepRow, platId, now)
+    Shared.worldStatus(string.format("Pasang %s di (%d,%d)", platId, platX, stepRow))
    end
    return
+  end
+
+  if hasPlatHere then
+   wPunchSet(false)
+   jumpOnto(platX, stepRow + 1, py)
+   Shared.worldStatus(string.format("%s: naik plat Y=%d...", label, stepRow))
+   return
+  end
+
+  -- Fallback tanpa Platform: pakai tangga sementara di kolom dalam (minX/maxX)
+  local stairX = (platX == 0) and math.max(1, minX) or math.min(MAX_X - 1, maxX)
+  local adjStair = (platX == 0) and (stairX + 1) or (stairX - 1)
+  if WG.get(stairX, stepRow - 1, false) == nil and WG.get(stairX, stepRow, false) == nil then
+   if px == stairX or math.abs(px - stairX) > range then
+    wPunchSet(false)
+    walkToward(adjStair, py, true, true, false)
+    Shared.worldStatus("Menuju tangga sementara...")
+   else
+    wPunchSet(false); pauseMove()
+    if tryPlaceDirt(stairX, stepRow - 1, now) then
+     tempStep = { x = stairX, y = stepRow - 1, at = now }
+     Shared.worldStatus("Pasang tangga Dirt sementara...")
+    end
+   end
+  elseif py < stepRow then
+   wPunchSet(false)
+   jumpOnto(stairX, stepRow, py)
+   Shared.worldStatus("Naik tangga sementara...")
+  else
+   local landX = (stairX == minX) and (stairX + 1) or (stairX - 1)
+   wPunchSet(false)
+   if WG.get(landX, stepRow, false) == nil then
+    pauseMove(); tryPlaceDirt(landX, stepRow, now)
+   else
+    jumpOnto(landX, stepRow + 1, py)
+   end
+  end
+ end
+
+ local function carveLowerStep(aisleY, px, py, minX, maxX, platX, range, now)
+  local platY = aisleY - 1
+  local upY = aisleY + 1
+  local margin = WorldCfg.leaveMargin
+  local otherX = (platX == 0) and MAX_X or 0
+  local platId, platTot = getPlatItem()
+  Shared.worldInfo(string.format("Kelang Y=%d | Dirt:%d | Seed:%d | Plat:%d | Pos(%d,%d)", aisleY, dirtCount, seedCount, platTot, px, py))
+
+  if py ~= aisleY then
+   navigateVert(aisleY, px, py, platX, minX, maxX, range, now, "Kelang Y=" .. aisleY)
+   return
+  end
+
+  -- Pasang Platform di (platX, upY) segera setelah masuk lorong aisleY
+  if platId and upY >= BEDROCK_TOP + 2 and math.abs(px - platX) <= range then
+   local fgUp = WG.get(platX, upY, false)
+   if fgUp == nil then
+    tryPlaceItem(platX, upY, platId, now)
+    Shared.worldStatus(string.format("Pasang %s di (%d,%d)", platId, platX, upY))
+   end
   end
 
   if dirtCount > 0 then
@@ -2004,9 +2261,9 @@ do
       if fg then
        local okTile = (ty == aisleY)
         or (ty == platY and tx >= minX and tx <= maxX and (fg == "Rock" or fg == "Lava"))
-        or (ty == aisleY + 1 and ((margin and (tx == 0 or tx == MAX_X)) or (ty == SURFACE_PLAT and tx >= minX and tx <= maxX and (fg == "Rock" or fg == "Lava"))))
+        or (ty == upY and ((tx == platX) or (margin and tx == otherX) or (ty == SURFACE_PLAT and tx >= minX and tx <= maxX and (fg == "Rock" or fg == "Lava"))))
        if okTile then
-        local sc = (fg == "Lava" and 2500 or 0) + (ty == aisleY and 900 or 200) - math.abs(dx) * 3
+        local sc = (fg == "Lava" and 2500 or 0) + (ty == aisleY and 900 or 250) - math.abs(dx) * 3
         if ty == aisleY and dx == farmDir then sc += 400 end
         if (tx - px) * farmDir >= 0 then sc += 30 end
         if sc > bScore then bScore = sc; bTarget = { x = tx, y = ty, fg = fg } end
@@ -2020,6 +2277,7 @@ do
   local bMode = nil
   if bTarget then
    addBreakWatch(bTarget.x, bTarget.y, bTarget.fg, true)
+   lastBreakActivity = now
    bMode = legitBreak(bTarget.x, bTarget.y, px, py)
    Shared.worldStatus(string.format("Gali [%s] (%d,%d): %s", bMode == "punch" and "Punch" or "Hit", bTarget.x, bTarget.y, tostring(bTarget.fg)))
   else
@@ -2028,8 +2286,10 @@ do
 
   local goalX, bestD = nil, 1e9
   for x = 0, MAX_X do
-   local need = isFarmBreakable(x, aisleY) ~= nil
-    or (margin and (x == 0 or x == MAX_X) and isFarmBreakable(x, aisleY + 1) ~= nil)
+   local needPlat = (x == platX and platId ~= nil and upY >= BEDROCK_TOP + 2 and not isPlatformAt(platX, upY) and (WG.get(platX, upY, false) == nil or isFarmBreakable(platX, upY) ~= nil))
+   local need = needPlat
+    or isFarmBreakable(x, aisleY) ~= nil
+    or (margin and x == otherX and isFarmBreakable(x, upY) ~= nil)
     or (x >= minX and x <= maxX and (WG.get(x, platY, false) == "Rock" or WG.get(x, platY, false) == "Lava" or (dirtCount > 0 and WG.get(x, platY, false) == nil)))
     or (aisleY == SURFACE_PLAT - 1 and x >= minX and x <= maxX and (WG.get(x, SURFACE_PLAT, false) == "Rock" or WG.get(x, SURFACE_PLAT, false) == "Lava" or (dirtCount > 0 and WG.get(x, SURFACE_PLAT, false) == nil)))
    if need then
@@ -2062,16 +2322,105 @@ do
   local now = os.clock()
   local px, py = BC.WorldToCell(hrp.Position.X, hrp.Position.Y)
   local range = getRange()
-  local minX = WorldCfg.leaveMargin and 1 or 0
-  local maxX = WorldCfg.leaveMargin and (MAX_X - 1) or MAX_X
+  if not farmPlatX then farmPlatX = pickFarmPlatCol(px) end
+  local platX = farmPlatX
+  local minX, maxX = getDirtBounds(platX)
+  local platId, platTot = getPlatItem()
 
-  local lowerAisle = findNextLowerAisle(minX, maxX)
+  -- 0. Cleanup pijakan sementara (fallback jika tidak punya Platform)
+  if tempStep then
+   if (now - (tempStep.at or now)) > 2.2 or py > tempStep.y + 2 then
+    tempStep = nil
+   elseif py >= tempStep.y + 2 and px ~= tempStep.x and hasStandFloor(px, py - 1) and math.abs(tempStep.x - px) <= range and math.abs(tempStep.y - py) <= range then
+    local fgT = WG.get(tempStep.x, tempStep.y, false)
+    if fgT == "Dirt" then
+     pauseMove()
+     addBreakWatch(tempStep.x, tempStep.y, "Dirt", true)
+     legitBreak(tempStep.x, tempStep.y, px, py)
+     Shared.worldStatus("Hapus tangga sementara...")
+     return
+    else
+     wPunchSet(false); tempStep = nil
+    end
+   end
+  end
+
+  -- 1. Pungut drop setelah panen pohon Dirt
+  if pickupTarget and now < pickupUntil then
+   wPunchSet(false)
+   walkToward(pickupTarget.x, pickupTarget.y, true, false, false)
+   Shared.worldStatus("Pungut Dirt & Seed hasil panen...")
+   return
+  elseif pickupTarget then
+   pickupTarget = nil
+   syncDirtBag(true)
+  end
+
+  local lowerAisle = findNextLowerAisle(minX, maxX, platX, platId ~= nil)
+  local treeMap, readyTree
+  if WorldCfg.autoDirtSeed then
+   treeMap, readyTree = scanTrees(px, py)
+   -- 1b. Deteksi pohon baru selesai dipanen
+   if activeHarvest and not treeMap[activeHarvest.x .. "," .. activeHarvest.y] then
+    worldStats.harvested += 1
+    Shared.updateWorldStats()
+    pickupTarget = activeHarvest
+    pickupUntil = now + 0.45
+    activeHarvest = nil
+    return
+   end
+
+   -- 2. Prioritas HARVEST: balik ke tempat pohon yang sudah matang
+   if readyTree then
+    activeHarvest = readyTree
+    Shared.worldInfo(string.format("Panen (%d,%d) | Dirt:%d | Seed:%d | Plat:%d", readyTree.x, readyTree.y, dirtCount, seedCount, platTot))
+    if py ~= readyTree.y then
+     navigateVert(readyTree.y, px, py, platX, minX, maxX, range, now, "Balik Panen")
+     return
+    end
+    if math.abs(px - readyTree.x) <= range then
+     pauseMove()
+     legitBreak(readyTree.x, readyTree.y, px, py)
+     Shared.worldStatus(string.format("Harvest pohon Dirt (%d,%d)!", readyTree.x, readyTree.y))
+    else
+     wPunchSet(false)
+     walkToward(readyTree.x, readyTree.y, true, true, false)
+     Shared.worldStatus(string.format("Menuju panen (%d,%d)...", readyTree.x, readyTree.y))
+    end
+    return
+   else
+    activeHarvest = nil
+   end
+
+   -- 3. Prioritas PLANT: jika punya DirtSeed, tanam dulu di barisan platform yang aman
+   if seedCount > 0 and (now - lastBreakActivity) > 0.35 then
+    local spot = findPlantSpot(px, py, minX, maxX, platX, treeMap, lowerAisle)
+    if spot then
+     Shared.worldInfo(string.format("Tanam Seed (%d,%d) | Dirt:%d | Seed:%d | Plat:%d", spot.x, spot.y, dirtCount, seedCount, platTot))
+     if py ~= spot.y then
+      navigateVert(spot.y, px, py, platX, minX, maxX, range, now, "Menuju Tanam")
+      return
+     end
+     wPunchSet(false)
+     if math.abs(px - spot.x) <= range then
+      if tryPlaceItem(spot.x, spot.y, "DirtSeed", now) then
+       Shared.worldStatus(string.format("Tanam Dirt Seed (%d,%d)", spot.x, spot.y))
+      end
+     end
+     walkToward(spot.x, spot.y, true, true, false)
+     return
+    end
+   end
+  end
+
+  -- 4. Fase 1: Gali lorong kelang dari Door ke bawah + pasang Platform ujung
   if lowerAisle then
-   carveLowerStep(lowerAisle, px, py, minX, maxX, range, now)
+   carveLowerStep(lowerAisle, px, py, minX, maxX, platX, range, now)
    return
   end
 
-  local curRow = findNextUpperPlat(minX, maxX)
+  -- 5. Fase 2: Naik pakai Platform + pasang Platform dulu baru Dirt (baris ganjil ke atas)
+  local curRow = findNextUpperPlat(minX, maxX, platX, platId ~= nil)
   if not curRow then
    stopWalk(); WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
    Shared.worldInfo("Platform Dirt Y=" .. BEDROCK_TOP .. ".." .. MAX_PLAT .. " selesai!")
@@ -2079,168 +2428,61 @@ do
    return
   end
 
-  if dirtCount <= 0 then
-   local hasReachableBreak = false
+  local rowNeedsPlat = (platId ~= nil and curRow >= BEDROCK_TOP + 2 and not isPlatformAt(platX, curRow))
+  if dirtCount <= 0 and not rowNeedsPlat then
+   local hasBreak = false
    for dy = -1, 1 do
     for dx = -range, range do
-     if isFarmBreakable(px + dx, py + dy) then hasReachableBreak = true; break end
+     if isFarmBreakable(px + dx, py + dy) then hasBreak = true; break end
     end
-    if hasReachableBreak then break end
+    if hasBreak then break end
    end
-   if not hasReachableBreak then
+   if not hasBreak then
     syncDirtBag(true)
     if dirtCount <= 0 then
+     if seedCount > 0 and WorldCfg.autoDirtSeed then
+      Shared.worldStatus("Menunggu pohon tumbuh / cek seed...")
+      pauseMove(); return
+     end
+     local _, anyTree = scanTrees(px, py)
+     if WorldCfg.autoDirtSeed and Workspace:FindFirstChild("Trees") and #Workspace.Trees:GetChildren() > 0 then
+      pauseMove()
+      Shared.worldInfo(string.format("Tunggu Panen | Dirt:0 | Seed:%d | Plat:%d", seedCount, platTot))
+      Shared.worldStatus("Dirt habis, menunggu pohon Dirt siap panen...")
+      return
+     end
      stopWalk(); WorldCfg.autoDirtFarm = false; Shared.refreshWorldToggles(); Shared.refreshTabBadges()
-     Shared.worldStatus("Dirt di tas habis (x0) & lorong bawah sudah bersih!")
+     Shared.worldStatus("Dirt & Seed habis (x0)!")
      return
     end
    end
   end
 
-  Shared.worldInfo(string.format("Platform Atas Y=%d | Dirt tas: %d | Pos (%d,%d)", curRow, dirtCount, px, py))
+  Shared.worldInfo(string.format("Plat Y=%d | Dirt:%d | Seed:%d | Plat:%d | Pos(%d,%d)", curRow, dirtCount, seedCount, platTot, px, py))
 
-  if tempStep then
-   if (now - (tempStep.at or now)) > 1.8 or math.abs(tempStep.x - px) > range or math.abs(tempStep.y - py) > range then
-    if py > tempStep.y + 2 or (now - (tempStep.at or now)) > 1.8 then tempStep = nil end
-   elseif py >= tempStep.y + 2 then
-    local fgT = WG.get(tempStep.x, tempStep.y, false)
-    if fgT == "Dirt" then
-     pauseMove()
-     addBreakWatch(tempStep.x, tempStep.y, "Dirt", true)
-     legitBreak(tempStep.x, tempStep.y, px, py)
-     Shared.worldStatus("Hapus pijakan naik sementara...")
-     return
-    else
-     wPunchSet(false)
-     tempStep = nil
-    end
-   end
-  end
-
-  if py > curRow + 1 then
-   wPunchSet(false)
-   local dropX, bestD = nil, 1e9
-   for x = 0, MAX_X do
-    if BC.InBounds(x, py - 1) and WG.get(x, py - 1, false) == nil then
-     local d = math.abs(x - px)
-     if d < bestD then bestD = d; dropX = x end
-    end
-   end
-   if dropX then
-    Shared.worldStatus("Turun ke platform Y=" .. curRow .. "...")
-    walkToward(dropX, curRow + 1, true, false, false)
-   elseif ((py - 1) % 2 ~= PLAT_PARITY) and isFarmBreakable(px, py - 1) then
-    legitBreak(px, py - 1, px, py)
-    Shared.worldStatus("Buka jalur turun...")
-   else
-    Shared.worldStatus("Turun manual ke Y=" .. (curRow + 1))
-    pauseMove()
-   end
+  local standRow = curRow + 1
+  if py ~= standRow then
+   navigateVert(standRow, px, py, platX, minX, maxX, range, now, "Naik Y=" .. standRow)
    return
   end
 
-  local function pickClimbHole(px, stepRow)
-   local ordered = (math.abs(px - 0) <= math.abs(px - MAX_X)) and { 0, MAX_X } or { MAX_X, 0 }
-   for _, sx in ipairs(ordered) do
-    local f1, f2 = WG.get(sx, stepRow, false), WG.get(sx, stepRow + 1, false)
-    if (f1 == nil or isFarmBreakable(sx, stepRow)) and (f2 == nil or isFarmBreakable(sx, stepRow + 1)) then
-     return sx
-    end
+  -- Pasang Platform di ujung (platX, curRow) terlebih dahulu sebelum pasang Dirt!
+  if rowNeedsPlat then
+   local fgP = WG.get(platX, curRow, false)
+   if isFarmBreakable(platX, curRow) then
+    pauseMove(); legitBreak(platX, curRow, px, py)
+    Shared.worldStatus("Bersihkan ujung plat (" .. platX .. "," .. curRow .. ")")
+    return
    end
-   local bestX, bestD = nil, 1e9
-   for x = 0, MAX_X do
-    if WG.get(x, stepRow, false) == nil and WG.get(x, stepRow + 1, false) == nil then
-     local d = math.abs(x - px)
-     if d < bestD then bestD = d; bestX = x end
+   if math.abs(px - platX) <= range and fgP == nil then
+    if tryPlaceItem(platX, curRow, platId, now) then
+     Shared.worldStatus(string.format("Pasang %s di (%d,%d)", platId, platX, curRow))
     end
-   end
-   return bestX
-  end
-
-  local function jumpOnto(tx, ty)
-   local ch2 = LocalPlayer.Character
-   local hrp2 = ch2 and ch2:FindFirstChild("HumanoidRootPart")
-   local hum2 = ch2 and ch2:FindFirstChildOfClass("Humanoid")
-   if not (BC and hrp2 and hum2) then return end
-   local tw = BC.CellToWorld(tx, ty)
-   local dxW = tw.X - hrp2.Position.X
-   if math.abs(dxW) > 0.7 then
-    local d = (dxW > 0) and 1 or -1
-    setWalkDir(d)
-    hum2:Move(Vector3.new(d, 0, 0), false)
-    LocalPlayer:SetAttribute("Facing2DLocal", d)
+    return
    else
-    setWalkDir(0)
-    hum2:Move(Vector3.zero, false)
-   end
-   if py < ty then
-    triggerJump(hum2)
-    if LocalPlayer:GetAttribute("WingDoubleJump") == true and math.abs(dxW) <= 5 then
-     task.delay(0.15, function()
-      if alive and WorldCfg.autoDirtFarm then triggerJump(hum2) end
-     end)
-    end
-   end
-  end
-
-  if py < curRow + 1 then
-   local stepRow = (py % 2 ~= PLAT_PARITY) and math.min(curRow, py + 1) or math.min(curRow, py)
-   local holeX = pickClimbHole(px, stepRow)
-   if py < stepRow then
-    local climbX = holeX or math.clamp(px + farmDir, minX, maxX)
-    if isFarmBreakable(climbX, stepRow) then
-     pauseMove()
-     legitBreak(climbX, stepRow, px, py)
-     Shared.worldStatus("Buka jalur naik Y=" .. stepRow)
-     return
-    elseif isFarmBreakable(climbX, stepRow + 1) then
-     pauseMove()
-     legitBreak(climbX, stepRow + 1, px, py)
-     Shared.worldStatus("Buka jalur atas Y=" .. (stepRow + 1))
-     return
-    end
-    local adjX = (climbX == 0 and 1) or (climbX == MAX_X and MAX_X - 1) or math.clamp(climbX + ((px >= climbX) and 1 or -1), 0, MAX_X)
-    if WG.get(climbX, stepRow - 1, false) == nil and WG.get(climbX, stepRow, false) == nil then
-     if px == climbX or math.abs(px - climbX) > range then
-      wPunchSet(false)
-      walkToward(adjX, py, true, true, false)
-      Shared.worldStatus("Menuju jalur naik X=" .. climbX)
-      return
-     else
-      wPunchSet(false); pauseMove()
-      if tryPlaceDirt(climbX, stepRow - 1, now) then
-       tempStep = { x = climbX, y = stepRow - 1, at = now }
-       Shared.worldStatus("Pasang tangga naik Y=" .. (stepRow - 1))
-      end
-      return
-     end
-    else
-     wPunchSet(false)
-     jumpOnto(climbX, stepRow)
-     Shared.worldStatus("Naik ke tangga Y=" .. stepRow .. "...")
-     return
-    end
-   else
-    local landX = (px <= minX and minX) or (px >= maxX and maxX) or math.clamp(px + ((px == 0 and 1) or (px == MAX_X and -1) or farmDir), minX, maxX)
-    if px > minX and px < maxX then
-     if WG.get(px + 1, stepRow, false) ~= nil then landX = px + 1
-     elseif WG.get(px - 1, stepRow, false) ~= nil then landX = px - 1 end
-    end
-    if isFarmBreakable(landX, stepRow + 1) then
-     pauseMove()
-     legitBreak(landX, stepRow + 1, px, py)
-     Shared.worldStatus("Bersihkan halangan Y=" .. (stepRow + 1))
-     return
-    end
     wPunchSet(false)
-    if WG.get(landX, stepRow, false) == nil and landX >= minX and landX <= maxX then
-     pauseMove()
-     tryPlaceDirt(landX, stepRow, now)
-     Shared.worldStatus("Pasang pijakan Y=" .. stepRow)
-    else
-     jumpOnto(landX, stepRow + 1)
-     Shared.worldStatus("Naik ke platform Y=" .. (stepRow + 1) .. "...")
-    end
+    walkToward(platX, standRow, true, true, false)
+    Shared.worldStatus(string.format("Menuju ujung X=%d pasang plat Y=%d", platX, curRow))
     return
    end
   end
@@ -2248,7 +2490,7 @@ do
   local targetX, bestD = nil, 1e9
   for x = minX, maxX do
    local fg = BC.InBounds(x, curRow) and WG.get(x, curRow, false)
-   if fg == nil or fg == "Rock" or fg == "Lava" or isFarmBreakable(x, curRow + 1) then
+   if fg == nil or fg == "Rock" or fg == "Lava" or isFarmBreakable(x, standRow) then
     local sc = math.abs(x - px) - (((x - px) * farmDir >= 0) and 150 or 0)
     if sc < bestD then bestD = sc; targetX = x end
    end
@@ -2261,17 +2503,19 @@ do
    local gx = px + dx
    if BC.InBounds(gx, curRow) then
     local fgP = WG.get(gx, curRow, false)
-    local fgA = WG.get(gx, curRow + 1, false)
+    local fgA = WG.get(gx, standRow, false)
     if fgA == "Dirt" or fgA == "Rock" or fgA == "Lava" then
-     addBreakWatch(gx, curRow + 1, fgA, true)
-     local bMode = legitBreak(gx, curRow + 1, px, curRow + 1)
-     Shared.worldStatus("Bersihkan halangan Y=" .. (curRow + 1))
-     if bMode == "punch" and isSolidAt(gx, curRow + 1) then pauseMove(); return end
+     addBreakWatch(gx, standRow, fgA, true)
+     lastBreakActivity = now
+     local bMode = legitBreak(gx, standRow, px, standRow)
+     Shared.worldStatus("Bersihkan halangan Y=" .. standRow)
+     if bMode == "punch" and isSolidAt(gx, standRow) then pauseMove(); return end
      return
     elseif gx >= minX and gx <= maxX and (fgP == "Rock" or fgP == "Lava") then
      addBreakWatch(gx, curRow, fgP, true)
+     lastBreakActivity = now
      pauseMove()
-     legitBreak(gx, curRow, px, curRow + 1)
+     legitBreak(gx, curRow, px, standRow)
      Shared.worldStatus(string.format("Pecah %s di Y=%d", tostring(fgP), curRow))
      return
     end
@@ -2282,17 +2526,18 @@ do
   local placeCandidates = { px + dir, px + 2 * dir, px, px - dir, px - 2 * dir }
   for _, gx in ipairs(placeCandidates) do
    if gx >= minX and gx <= maxX and math.abs(gx - px) <= range and BC.InBounds(gx, curRow) and WG.get(gx, curRow, false) == nil then
-    tryPlaceDirt(gx, curRow, now)
-    Shared.worldStatus(string.format("Pasang Dirt (%d,%d)", gx, curRow))
+    if tryPlaceDirt(gx, curRow, now) then
+     Shared.worldStatus(string.format("Pasang Dirt (%d,%d)", gx, curRow))
+    end
     break
    end
   end
 
-  local nextFloorSolid = (curRow <= BEDROCK_TOP) or (px + dir < minX) or (px + dir > maxX) or (WG.get(px + dir, curRow, false) ~= nil)
+  local nextFloorSolid = (curRow <= BEDROCK_TOP) or (px + dir < minX) or (px + dir > maxX) or hasStandFloor(px + dir, curRow)
   if not nextFloorSolid then
    pauseMove()
   else
-   walkToward(targetX, curRow + 1, true, true, false)
+   walkToward(targetX, standRow, true, true, false)
   end
  end
 
@@ -2343,7 +2588,8 @@ do
     Shared.refreshGeigerToggles()
    end
    Shared.refreshTabBadges()
-   tempStep = nil; farmDir = 1; table.clear(watchList); syncDirtBag(true)
+   tempStep = nil; farmDir = 1; farmPlatX = nil; activeHarvest = nil; pickupTarget = nil; pickupUntil = 0
+   table.clear(watchList); refreshDoorCols(); syncDirtBag(true)
   else
    stopWalk(); Shared.worldStatus("Auto Dirt Farm dimatikan")
   end
@@ -3091,15 +3337,16 @@ do
  Shared.surgStatsLabel = mkLbl(surgBox, 10, 82, -20, 18, 12, T.greenSoft, true, false)
  mkLbl(pageSurg, 14, 298, -28, 58, 11, T.muted, false, true).Text = "Pastikan semua indikator hijau (Clean, Fever None, Asleep, Pulse, Bones) sebelum FIX IT + anti-loop & auto stop stok x0."
 
- -- TAB 4: WORLD (AUTO CLEAR & AUTO DIRT FARM)
+ -- TAB 4: WORLD (AUTO CLEAR & AUTO DIRT FARM + PLAT + SEED)
  mkSwitch(pageWorld, 2, "Auto Clear (Cave/Dirt/Rock/Lava)", WorldCfg, "autoClear", Shared.worldToggleRefreshers, Shared.onClearToggle)
- mkSwitch(pageWorld, 46, "Auto Dirt Farm (1 Kosong 1 Dirt)", WorldCfg, "autoDirtFarm", Shared.worldToggleRefreshers, Shared.onDirtFarmToggle)
- mkSwitch(pageWorld, 90, "Sisakan Pinggir X=0 & 99", WorldCfg, "leaveMargin", Shared.worldToggleRefreshers)
- local worldBox = mk("Frame", { Position = UDim2.fromOffset(12, 138), Size = UDim2.new(1, -24, 0, 116), BackgroundColor3 = T.inset }, pageWorld, 9, 0.35)
- Shared.worldStatusLabel = mkLbl(worldBox, 10, 10, -20, 44, 12, T.text, false, true)
- Shared.worldInfoLabel = mkLbl(worldBox, 10, 58, -20, 18, 11, T.accent, false, false)
- Shared.worldStatsLabel = mkLbl(worldBox, 10, 84, -20, 18, 12, T.greenSoft, true, false)
- mkLbl(pageWorld, 14, 264, -28, 86, 11, T.muted, false, true).Text = "Legit Punch/Klik + jalan normal. Clear World menghancurkan Cave/Dirt/Rock/Lava. Dirt Farm gali kelang dari Door ke bawah dulu untuk kumpul Dirt, lalu bangun baris ganjil ke atas."
+ mkSwitch(pageWorld, 44, "Auto Dirt Farm + Platform", WorldCfg, "autoDirtFarm", Shared.worldToggleRefreshers, Shared.onDirtFarmToggle)
+ mkSwitch(pageWorld, 86, "Auto Tanam & Panen Seed Dirt", WorldCfg, "autoDirtSeed", Shared.worldToggleRefreshers)
+ mkSwitch(pageWorld, 128, "Sisakan Pinggir X=0 & 99", WorldCfg, "leaveMargin", Shared.worldToggleRefreshers)
+ local worldBox = mk("Frame", { Position = UDim2.fromOffset(12, 172), Size = UDim2.new(1, -24, 0, 102), BackgroundColor3 = T.inset }, pageWorld, 9, 0.35)
+ Shared.worldStatusLabel = mkLbl(worldBox, 10, 8, -20, 40, 12, T.text, false, true)
+ Shared.worldInfoLabel = mkLbl(worldBox, 10, 52, -20, 18, 11, T.accent, false, false)
+ Shared.worldStatsLabel = mkLbl(worldBox, 10, 76, -20, 18, 11, T.greenSoft, true, false)
+ mkLbl(pageWorld, 14, 282, -28, 72, 11, T.muted, false, true).Text = "Mulai dari Door gali ke bawah sambil pasang Platform di ujung, lalu naik pakai Platform & pasang lantai Dirt. Saat dapat DirtSeed langsung ditanam, & otomatis balik Harvest jika pohon matang."
 
  -- TAB 5: AUTO GEIGER
  mkSwitch(pageGeiger, 2, "Auto Hunt Geiger (Radar)", GeigerCfg, "autoHunt", Shared.geigerToggleRefreshers, Shared.onGeigerHuntToggle)
