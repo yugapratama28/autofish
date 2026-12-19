@@ -2511,10 +2511,28 @@ do
     return
    end
 
-   -- Tentukan kapan harus Harvest:
-   -- 1) Ada pohon matang di baris yang sama saat ini
-   -- 2) Dirt di backpack habis (<= 0) saat butuh membangun/menambal
-   -- 3) Sedang tidak ada lorong break atau saat baru selesai panen berantai
+   -- Tentukan kapan harus Harvest & Plant:
+   -- Saat blok Dirt di backpack habis (dirtCount <= 0): tanam semua DirtSeed dulu, lalu Harvest pohon matang untuk isi Dirt
+   -- (Juga tetap panen jika ada pohon matang tepat di baris saat ini)
+   if seedCount > 0 and dirtCount <= 0 and not sameRowReady and activeHarvest == nil then
+    local spot = findPlantSpot(px, py, minX, maxX, treeMap, lowerAisle)
+    if spot then
+     Shared.worldInfo(string.format("Tanam Seed (%d,%d) | Dirt:%d | Seed:%d | Plat:%d", spot.x, spot.y, dirtCount, seedCount, platTot))
+     if py ~= spot.y then
+      navigateVert(spot.y, px, py, minX, maxX, range, now, "Naik Tanam")
+      return
+     end
+     wPunchSet(false)
+     if math.abs(px - spot.x) <= range then
+      if tryPlaceItem(spot.x, spot.y, "DirtSeed", now) then
+       Shared.worldStatus(string.format("Tanam Dirt Seed (%d,%d)", spot.x, spot.y))
+      end
+     end
+     walkToward(spot.x, spot.y, true, true, false)
+     return
+    end
+   end
+
    local needHarvest = sameRowReady or (readyTree and (dirtCount <= 0 or activeHarvest ~= nil))
    if needHarvest and readyTree then
     local targetTree = sameRowReady or readyTree
@@ -2536,26 +2554,6 @@ do
     return
    else
     activeHarvest = nil
-   end
-
-   -- Prioritas PLANT: saat fase break (atau setelah panen), jika punya DirtSeed langsung tanam dulu lewat plat
-   if seedCount > 0 and (lowerAisle ~= nil or dirtCount <= 0 or py == DOOR_ROW) and (seedCount >= 2 or (now - lastBreakActivity) > 0.35) then
-    local spot = findPlantSpot(px, py, minX, maxX, treeMap, lowerAisle)
-    if spot then
-     Shared.worldInfo(string.format("Tanam Seed (%d,%d) | Dirt:%d | Seed:%d | Plat:%d", spot.x, spot.y, dirtCount, seedCount, platTot))
-     if py ~= spot.y then
-      navigateVert(spot.y, px, py, minX, maxX, range, now, "Naik Tanam")
-      return
-     end
-     wPunchSet(false)
-     if math.abs(px - spot.x) <= range then
-      if tryPlaceItem(spot.x, spot.y, "DirtSeed", now) then
-       Shared.worldStatus(string.format("Tanam Dirt Seed (%d,%d)", spot.x, spot.y))
-      end
-     end
-     walkToward(spot.x, spot.y, true, true, false)
-     return
-    end
    end
   end
 
@@ -3507,7 +3505,7 @@ do
  Shared.worldStatusLabel = mkLbl(worldBox, 10, 8, -20, 40, 12, T.text, false, true)
  Shared.worldInfoLabel = mkLbl(worldBox, 10, 52, -20, 18, 11, T.accent, false, false)
  Shared.worldStatsLabel = mkLbl(worldBox, 10, 76, -20, 18, 11, T.greenSoft, true, false)
- mkLbl(pageWorld, 14, 282, -28, 72, 11, T.muted, false, true).Text = "Mulai dari Door gali ke bawah sambil pasang Platform di ujung, lalu naik pakai Platform & pasang lantai Dirt. Saat dapat DirtSeed langsung ditanam, & otomatis balik Harvest jika pohon matang."
+ mkLbl(pageWorld, 14, 282, -28, 72, 11, T.muted, false, true).Text = "Mulai dari Door gali ke bawah sambil pasang Platform kiri/kanan, lalu naik pasang Platform & lantai Dirt. Saat Dirt di tas habis, otomatis tanam semua DirtSeed & Harvest pohon matang."
 
  -- TAB 5: AUTO GEIGER
  mkSwitch(pageGeiger, 2, "Auto Hunt Geiger (Radar)", GeigerCfg, "autoHunt", Shared.geigerToggleRefreshers, Shared.onGeigerHuntToggle)
