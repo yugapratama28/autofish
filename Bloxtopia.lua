@@ -1611,7 +1611,7 @@ do
  local skipUntil, lastGoalKey, goalStuckAt = {}, nil, 0
  local tempStep, lastPlaceW, lastHitW, lastClearScan, clearCache = nil, 0, 0, 0, { rem = 0, maxY = -1, gx = nil, gy = nil }
  local farmDoors, activeHarvest, pickupTarget, pickupUntil, lastBreakActivity = {}, nil, nil, 0, 0
- local navEdge, dropPlatFailUntil, dropTryAt, dropTryY = nil, 0, 0, nil
+ local navEdge, dropPlatFailUntil, dropTryAt, dropTryY, climbStepKey, climbStepAt, climbForceSpace = nil, 0, 0, nil, nil, 0, false
  local heldMoveKey, dropKeyHeld, wPunchHeld, wPunchAttr = nil, false, false, false
  local watchList = {}
 
@@ -1655,7 +1655,8 @@ do
  local function pauseMove()
   setWalkDir(0)
   setDropKey(false)
-  Input.sendKey(false, Enum.KeyCode.Space)
+  Input.sendKey(false, Enum.KeyCode.W)
+  if LocalPlayer:GetAttribute("Set_punchKey") ~= "Space" then Input.sendKey(false, Enum.KeyCode.Space) end
   local ch = LocalPlayer.Character
   local hum = ch and ch:FindFirstChildOfClass("Humanoid")
   if hum then hum:Move(Vector3.zero, false) end
@@ -1665,17 +1666,20 @@ do
   wPunchSet(false)
   lastWalkX = nil
  end
- local function triggerJump(hum)
-  if UserInputService:GetFocusedTextBox() then return end
+ local function triggerJump(hum, force)
+  if UserInputService:GetFocusedTextBox() then return false end
   local now = os.clock()
-  if (now - lastJump) < SpeedConfig.dirtJumpCd then return end
+  if not force and (now - lastJump) < SpeedConfig.dirtJumpCd then return false end
   lastJump = now
   if hum then hum.Jump = true end
+  local punchIsSpace = (LocalPlayer:GetAttribute("Set_punchKey") == "Space")
+  local kc = (punchIsSpace and not climbForceSpace) and Enum.KeyCode.W or Enum.KeyCode.Space
   task.spawn(function()
-   Input.sendKey(true, Enum.KeyCode.Space)
-   task.wait(0.1)
-   Input.sendKey(false, Enum.KeyCode.Space)
+   Input.sendKey(true, kc)
+   task.wait(0.08)
+   Input.sendKey(false, kc)
   end)
+  return true
  end
 
  local function legitBreak(tx, ty, px, py)
@@ -1779,9 +1783,8 @@ do
    lastWalkX = hrp.Position.X; stuckCheckAt = now
   end
   if shouldJump then
-   triggerJump(hum)
-   if isSolidAt(px + dir, py + 1) and LocalPlayer:GetAttribute("WingDoubleJump") == true then
-    task.delay(0.16, function() if alive and heldMoveKey then triggerJump(hum) end end)
+   if triggerJump(hum) and isSolidAt(px + dir, py + 1) and LocalPlayer:GetAttribute("WingDoubleJump") == true then
+    task.delay(0.17, function() if alive and heldMoveKey then triggerJump(hum, true) end end)
    end
   end
   return false
@@ -2149,12 +2152,15 @@ do
    setWalkDir(0)
    hum2:Move(Vector3.zero, false)
   end
-  if py < ty and (px2 == tx or (not isSolidAt(px2, py + 1) and math.abs(dxW) <= 5)) then
-   triggerJump(hum2)
-   if LocalPlayer:GetAttribute("WingDoubleJump") == true and math.abs(dxW) <= 5 then
-    task.delay(0.15, function()
-     if alive and WorldCfg.autoDirtFarm then triggerJump(hum2) end
-    end)
+  local aligned = (px2 == tx and math.abs(dxW) <= 1.8) or (not isSolidAt(px2, py + 1) and math.abs(dxW) <= 3.5)
+  if py < ty and aligned then
+   local now = os.clock()
+   if (now - lastJump) >= 0.45 and triggerJump(hum2) then
+    if LocalPlayer:GetAttribute("WingDoubleJump") == true and (ty - py) >= 2 then
+     task.delay(0.17, function()
+      if alive and WorldCfg.autoDirtFarm then triggerJump(hum2, true) end
+     end)
+    end
    end
   end
  end
@@ -2265,6 +2271,16 @@ do
 
   if hasPlatHere then
    wPunchSet(false)
+   local ck = edgeX .. ":" .. py .. ":" .. stepRow
+   if climbStepKey ~= ck then
+    climbStepKey = ck; climbStepAt = now; climbForceSpace = false
+   elseif (now - climbStepAt) > 1.4 and not climbForceSpace then
+    climbForceSpace = true
+   elseif (now - climbStepAt) > 4.2 then
+    navEdge = (edgeX == 0) and MAX_X or 0
+    climbStepKey = nil; climbForceSpace = false
+    return
+   end
    jumpOnto(edgeX, stepRow + 1, py)
    Shared.worldStatus(string.format("%s: lompat plat (%d,%d)...", label, edgeX, stepRow))
    return
@@ -2733,7 +2749,7 @@ do
     Shared.refreshGeigerToggles()
    end
    Shared.refreshTabBadges()
-   tempStep = nil; farmDir = 1; navEdge = nil; dropPlatFailUntil = 0; dropTryY = nil; activeHarvest = nil; pickupTarget = nil; pickupUntil = 0
+   tempStep = nil; farmDir = 1; navEdge = nil; dropPlatFailUntil = 0; dropTryY = nil; climbStepKey = nil; climbForceSpace = false; activeHarvest = nil; pickupTarget = nil; pickupUntil = 0
    table.clear(watchList); refreshDoorCols(); syncDirtBag(true)
   else
    stopWalk(); Shared.worldStatus("Auto Dirt Farm dimatikan")
